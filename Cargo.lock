@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "can"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embedded-can",
  "nix",
@@ -788,14 +788,14 @@ dependencies = [
 
 [[package]]
 name = "dm-motor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "can",
 ]
 
 [[package]]
 name = "dm-tool"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "calamine",
  "can",

@@ -8,14 +8,14 @@ DAMIAOモーターの従来CANフレームを読み、設定変更の応答と�
 
 ## インストール
 
-[Linux x86_64向け v0.2.0](https://github.com/kotek-7/damiao-motor-debug-tool/releases/tag/v0.2.0) にGUIとCLIが入っています。
+[Linux x86_64向け v0.2.1](https://github.com/kotek-7/damiao-motor-debug-tool/releases/tag/v0.2.1) にGUIとCLIが入っています。
 
 | 環境 | 導入方法 |
 |---|---|
-| Ubuntu 24.04 | [deb](https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v0.2.0/dm-tool-0.2.0-linux-x86_64.deb) を保存し、同じ場所で `sudo apt install ./dm-tool-0.2.0-linux-x86_64.deb` |
-| Fedora 44 | [rpm](https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v0.2.0/dm-tool-0.2.0-linux-x86_64.rpm) を保存し、同じ場所で `sudo dnf install ./dm-tool-0.2.0-linux-x86_64.rpm` |
-| mise | `mise use 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]@0.2.0'` |
-| Cargo | `cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag v0.2.0 --features gui dm-tool` |
+| Ubuntu 24.04 | [deb](https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v0.2.1/dm-tool-0.2.1-linux-x86_64.deb) を保存し、同じ場所で `sudo apt install ./dm-tool-0.2.1-linux-x86_64.deb` |
+| Fedora 44 | [rpm](https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v0.2.1/dm-tool-0.2.1-linux-x86_64.rpm) を保存し、同じ場所で `sudo dnf install ./dm-tool-0.2.1-linux-x86_64.rpm` |
+| mise | `mise use 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]@0.2.1'` |
+| Cargo | `cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag v0.2.1 --features gui dm-tool` |
 
 tar.gzを使う場合は展開先で、以下の `dm-tool` を `./dm-tool` として実行してください。[チェックサム・実行時ライブラリ・更新と削除](docs/installation.md)
 

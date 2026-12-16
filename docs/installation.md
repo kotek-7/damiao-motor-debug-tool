@@ -2,14 +2,14 @@
 
 GitHub ReleasesではGUIとCLIを含む `dm-tool` を配布しています。バイナリはUbuntu 24.04でビルドしたx86_64用です。動作確認には `dm-tool --version` または下記のオフライン診断を使えます。
 
-以下のコマンドはv0.2.0用です。別の版を選ぶときは[リリース一覧](https://github.com/kotek-7/damiao-motor-debug-tool/releases)でタグとファイル名を確認してください。
+以下のコマンドはv0.2.1用です。別の版を選ぶときは[リリース一覧](https://github.com/kotek-7/damiao-motor-debug-tool/releases)でタグとファイル名を確認してください。
 
 ## Ubuntu・Fedora
 
 使用するシェルで次を実行します。
 
 ```sh
-version=0.2.0
+version=0.2.1
 base="https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v$version"
 asset="dm-tool-$version-linux-x86_64"
 curl -fLO "$base/SHA256SUMS"
@@ -39,18 +39,18 @@ GitHubバックエンドからLinux用アーカイブを指定します。次の
 
 ```sh
 tool='github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]'
-mise use "$tool@0.2.0"
+mise use "$tool@0.2.1"
 mise exec -- dm-tool --version
 ```
 
-更新は `mise use "$tool@新しい版"`、プロジェクト設定から外すには `mise unuse "$tool"` を実行します。インストール済みの版も削除する場合は `mise uninstall "$tool@0.2.0"` を使います。
+更新は `mise use "$tool@新しい版"`、プロジェクト設定から外すには `mise unuse "$tool"` を実行します。インストール済みの版も削除する場合は `mise uninstall "$tool@0.2.1"` を使います。
 
 ## Cargo
 
 タグに対応するソースからビルドします。Rust 1.100.1、Cリンカー、pkg-configを使用します。
 
 ```sh
-cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag v0.2.0 --features gui dm-tool
+cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag v0.2.1 --features gui dm-tool
 ```
 
 CLIだけ必要な場合は `--features gui` を省略できます。更新はタグを替えて再度インストールし、削除は `cargo uninstall dm-tool` を実行します。
