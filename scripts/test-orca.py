@@ -148,7 +148,7 @@ try:
     tab("Waveforms")
     tab("Start periodic transmission")
     wait("Periodic count completed")
-    wait("ESC 011 · Master 003 · 10 samples · 0 evicted")
+    wait("ESC 011 · Master 003 · 10 samples")
     def sample_frame():
         return next(n for _, n, _, _ in tree() if n.startswith("Sample RX · ID "))
 

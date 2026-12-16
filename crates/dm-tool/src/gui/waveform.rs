@@ -49,6 +49,7 @@ const SERIES: [&str; 5] = [
     "MOS (°C)",
     "Winding (°C)",
 ];
+pub(super) const VISIBLE_SAMPLES: [usize; 4] = [25, 100, 500, 4096];
 fn values(f: Feedback) -> [u16; 5] {
     [
         f.position,
@@ -195,16 +196,6 @@ impl Waveform {
                         });
                     });
                 }
-                ui.horizontal_wrapped(|ui| {
-                    for (label, field) in [
-                        ("Interval (1–60000 ms)", &mut self.interval),
-                        ("Count (0 repeats until stopped)", &mut self.count),
-                    ] {
-                        let label = ui.label(label);
-                        ui.add(egui::TextEdit::singleline(field).desired_width(58.))
-                            .labelled_by(label.id);
-                    }
-                });
                 let request = if self.velocity {
                     self.speed
                         .parse::<f32>()
@@ -214,36 +205,49 @@ impl Waveform {
                 } else {
                     Some(Request::Status)
                 };
-                let config = self
-                    .interval
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|v| (1..=60000).contains(v))
-                    .zip(self.count.parse::<u32>().ok())
-                    .zip(request)
-                    .map(|((ms, n), request)| Schedule {
-                        motor: m,
-                        request,
-                        interval: Duration::from_millis(ms),
-                        count: (n != 0).then_some(n),
-                    });
-                if config.is_none() {
-                    ui.label("Invalid interval, count or velocity.");
-                }
-                if ui
-                    .add_enabled(
-                        config.is_some(),
-                        egui::Button::new(if active {
-                            "Update periodic transmission"
-                        } else {
-                            "Start periodic transmission"
-                        }),
-                    )
-                    .clicked()
-                    && let Some(c) = config
-                {
-                    command = Some(Command::Stream(c));
-                }
+                ui.horizontal_wrapped(|ui| {
+                    for (label, field) in [
+                        ("Interval (ms)", &mut self.interval),
+                        ("Count (0 = unlimited)", &mut self.count),
+                    ] {
+                        let label = ui.label(label);
+                        ui.add(egui::TextEdit::singleline(field).desired_width(58.))
+                            .labelled_by(label.id);
+                    }
+                    let config = self
+                        .interval
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|v| (1..=60000).contains(v))
+                        .zip(self.count.parse::<u32>().ok())
+                        .zip(request)
+                        .map(|((ms, n), request)| Schedule {
+                            motor: m,
+                            request,
+                            interval: Duration::from_millis(ms),
+                            count: (n != 0).then_some(n),
+                        });
+                    let invalid = config.is_none();
+                    if ui
+                        .add_enabled(
+                            config.is_some(),
+                            egui::Button::new(if active {
+                                "Update periodic transmission"
+                            } else {
+                                "Start periodic transmission"
+                            }),
+                        )
+                        .clicked()
+                        && let Some(c) = config
+                    {
+                        command = Some(Command::Stream(c));
+                    }
+                    if invalid {
+                        ui.label(
+                            "Use an interval of 1–60000 ms, a whole count and a finite velocity.",
+                        );
+                    }
+                });
             });
             self.plot(ui, m);
         });
@@ -256,13 +260,23 @@ impl Waveform {
             .filter(|s| s.f.motor == m)
             .copied()
             .collect();
-        ui.label(format!(
-            "ESC {:03X} · Master {:03X} · {} samples · {} evicted",
-            m.esc.as_raw(),
-            m.master.as_raw(),
-            data.len(),
-            self.evicted
-        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "ESC {:03X} · Master {:03X} · {} samples",
+                m.esc.as_raw(),
+                m.master.as_raw(),
+                data.len()
+            ));
+            if self.evicted > 0 {
+                ui.label(format!("{} oldest samples discarded", self.evicted));
+            }
+            if !data.is_empty() {
+                ui.label("Show latest");
+                for n in VISIBLE_SAMPLES {
+                    ui.radio_value(&mut self.visible, n, n.to_string());
+                }
+            }
+        });
         if data.is_empty() {
             ui.label("No feedback received");
             return;
@@ -270,12 +284,6 @@ impl Waveform {
         ui.horizontal_wrapped(|ui| {
             for (i, name) in SERIES.iter().enumerate() {
                 ui.checkbox(&mut self.series[i], *name);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Visible samples");
-            for n in [25, 100, 500, 4096] {
-                ui.radio_value(&mut self.visible, n, n.to_string());
             }
         });
         if !self.follow
@@ -368,20 +376,24 @@ impl Waveform {
         });
         let s = data[self.cursor];
         self.selected_sample = Some(s.sequence);
-        if let Some(previous) = self.cursor.checked_sub(1) {
-            ui.label(format!(
-                "Time since previous sample: {:.3} ms",
-                (s.time - data[previous].time).as_secs_f64() * 1000.
-            ));
-        }
+        let interval = self.cursor.checked_sub(1).map_or_else(String::new, |i| {
+            let elapsed = s.time - data[i].time;
+            format!(" · {:.3} ms after previous", elapsed.as_secs_f64() * 1000.)
+        });
         ui.label(format!(
-            "Sample {} · {:.6} s · state {:X}",
+            "Sample {} · {:.6} s{interval} · state {:X}",
             self.cursor + 1,
             s.time.as_secs_f64(),
             s.f.state
         ));
-        for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
-            ui.monospace(format!("{name}: {}", values(s.f)[i]));
+        let readings: Vec<_> = SERIES
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.series[*i])
+            .map(|(i, name)| format!("{name}: {}", values(s.f)[i]))
+            .collect();
+        if !readings.is_empty() {
+            ui.monospace(readings.join(" · "));
         }
         ui.monospace(format!(
             "Sample RX · ID {:03X} · {}",
