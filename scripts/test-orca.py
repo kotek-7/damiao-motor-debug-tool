@@ -142,6 +142,18 @@ try:
     tab("Start periodic transmission")
     wait("Periodic count completed")
     wait("ESC 011 · Master 003 · 10 samples · 0 evicted")
+    def sample_frame():
+        return next(n for _, n, _, _ in tree() if n.startswith("Sample RX · ID "))
+
+    latest = sample_frame()
+    assert latest.startswith("Sample RX · ID 003")
+    tab("Previous sample")
+    assert sample_frame() != latest
+    tab("ESC 001 · Master 002")
+    wait("No feedback received")
+    assert not any(n.startswith("Sample RX") or n == "Ready to read" for _, n, _, _ in tree())
+    tab("ESC 011 · Master 003")
+    assert sample_frame() == latest
     tab("Velocity command")
     tab("Enable velocity mode motor")
     wait("ESC 011 enabled feedback observed")

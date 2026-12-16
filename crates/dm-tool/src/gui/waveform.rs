@@ -17,6 +17,7 @@ struct Sample {
     sequence: usize,
     time: Duration,
     f: Feedback,
+    payload: [u8; 8],
     physical: Option<[f64; 3]>,
 }
 fn physical(f: Feedback, limits: [f64; 3]) -> [f64; 3] {
@@ -136,7 +137,9 @@ impl Waveform {
         if rx.origin == Origin::OwnEcho {
             return;
         }
-        if let Ok(f) = Feedback::decode(&rx.frame, motors) {
+        if let Ok(f) = Feedback::decode(&rx.frame, motors)
+            && let Ok(payload) = rx.frame.data().try_into()
+        {
             if self.samples.len() == 4096 {
                 self.samples.pop_front();
                 self.evicted += 1;
@@ -146,6 +149,7 @@ impl Waveform {
                 time: record.elapsed,
                 physical: self.limits.get(&f.motor).map(|limits| physical(f, *limits)),
                 f,
+                payload,
             });
         }
     }
@@ -293,7 +297,7 @@ impl Waveform {
             .allow_drag(false)
             .sense(egui::Sense::click_and_drag())
             .legend(Legend::default())
-            .x_axis_label("Worker observation time (s)")
+            .x_axis_label("Elapsed time at reception (s)")
             .show(ui, |plot| {
                 if let Some(t) = self.anchor {
                     plot.vline(egui_plot::VLine::new("Range start", t.time.as_secs_f64()));
@@ -366,7 +370,7 @@ impl Waveform {
         self.selected_sample = Some(s.sequence);
         if let Some(previous) = self.cursor.checked_sub(1) {
             ui.label(format!(
-                "Worker observation interval: {:.3} ms",
+                "Time since previous sample: {:.3} ms",
                 (s.time - data[previous].time).as_secs_f64() * 1000.
             ));
         }
@@ -379,6 +383,11 @@ impl Waveform {
         for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
             ui.monospace(format!("{name}: {}", values(s.f)[i]));
         }
+        ui.monospace(format!(
+            "Sample RX · ID {:03X} · {}",
+            s.f.motor.master.as_raw(),
+            hex::encode_upper(s.payload)
+        ));
         if let Some([p, v, t]) = s.physical {
             ui.label(format!("{p:.5} rad · {v:.5} rad/s · {t:.5} N·m"));
         }
@@ -518,12 +527,14 @@ mod tests {
             sequence: 0,
             time: Duration::ZERO,
             f,
+            payload: [0; 8],
             physical: None,
         };
         let b = Sample {
             sequence: 1,
             time: Duration::from_secs(2),
             f: Feedback { position: 20, ..f },
+            payload: [0; 8],
             physical: Some(p),
         };
         for (t, expected) in [(-1., 0), (0.5, 0), (1., 0), (1.5, 1), (4., 1)] {

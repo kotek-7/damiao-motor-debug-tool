@@ -449,7 +449,9 @@ impl App {
             w.cancel_batch.store(true, Ordering::Release);
             self.status = "Cancelling after current register".into();
         }
-        appearance::status(ui, &self.status);
+        if !self.status.is_empty() {
+            appearance::status(ui, &self.status);
+        }
         if self.connected
             && self.status.contains(" batch:")
             && self.batch.has_failures()
@@ -483,7 +485,7 @@ impl App {
         if previous != self.selected {
             self.batch = Default::default();
             self.value = None;
-            self.status = "Ready to read".into();
+            self.status.clear();
         }
     }
     fn registers(&mut self, ui: &mut egui::Ui) {
@@ -577,11 +579,6 @@ impl App {
             self.streaming,
         ) {
             self.submit(command, "Updating transmission");
-        }
-        if let Some(record) = self.history.latest_received() {
-            ui.separator();
-            ui.label("Latest received CAN frame");
-            ui.monospace(record_text(record));
         }
     }
     fn display_options(&mut self, ui: &mut egui::Ui) {

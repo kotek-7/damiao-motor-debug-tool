@@ -114,6 +114,7 @@ pub(super) struct Analyzer {
     baseline: [u64; 4],
 }
 impl Analyzer {
+    #[cfg(test)]
     pub fn latest_received(&self) -> Option<&Record> {
         self.records
             .iter()
