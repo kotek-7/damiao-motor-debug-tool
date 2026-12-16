@@ -20,7 +20,7 @@ smoke() {
 case "$ROUTE" in
     archive)
         asset tar.gz
-        tar xzf "$file"
+        tar xzf "$file" --strip-components=1
         smoke ./dm-tool
         ;;
     apt)

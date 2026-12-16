@@ -1,0 +1,13 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+packages = ["dm-tool"]
+targets = ["x86_64-unknown-linux-gnu"]
+features = ["gui"]
+unix-archive = ".tar.gz"
+checksum = "sha256"
+source-tarball = false
+auto-includes = false
+include = ["README.md", "LICENSE", "dist/stage/THIRD-PARTY.txt", "dist/stage/docs"]

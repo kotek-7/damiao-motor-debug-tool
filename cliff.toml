@@ -1,0 +1,25 @@
+[changelog]
+render_always = true
+header = "# Changelog\n"
+body = """
+## [{{ version | trim_start_matches(pat="v") }}]({% if previous and previous.version %}https://github.com/kotek-7/damiao-motor-debug-tool/compare/v{{ previous.version | trim_start_matches(pat="v") }}...v{{ version | trim_start_matches(pat="v") }}{% else %}https://github.com/kotek-7/damiao-motor-debug-tool/commits/v{{ version | trim_start_matches(pat="v") }}{% endif %})
+{% for group, entries in commits | group_by(attribute="group") %}
+### {{ group }}
+{% for commit in entries | unique(attribute="message") %}
+- {{ commit.message | split(pat="\\n") | first | escape | replace(from="[", to="&#91;") | replace(from="@", to="&#64;") | replace(from="`", to="&#96;") }}{% endfor %}
+{% else %}
+利用者向けの機能・修正・互換性変更の記載はありません。
+{% endfor %}
+"""
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+filter_commits = true
+commit_parsers = [
+  { field = "breaking", pattern = "true", group = "互換性の変更" },
+  { message = "^feat", group = "新機能" },
+  { message = "^fix", group = "修正" },
+  { message = "^perf", group = "性能改善" },
+  { message = ".*", skip = true },
+]

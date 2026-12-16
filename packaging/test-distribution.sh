@@ -5,7 +5,7 @@ assets=$(realpath "${1:-dist/assets}")
 (cd "$assets" && sha256sum -c SHA256SUMS)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-tar xf "$assets"/*.tar.gz -C "$work"
+tar xf "$assets"/*.tar.gz --strip-components=1 -C "$work"
 bash packaging/check-notices.sh "$work/THIRD-PARTY.txt"
 test -f "$work/docs/vcan.md"
 test ! -e "$work/docs/implementation-plan.md"
