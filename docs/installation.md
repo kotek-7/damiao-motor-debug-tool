@@ -2,10 +2,15 @@
 
 GitHub ReleasesではGUIとCLIを含む `dm-tool` を配布しています。バイナリはUbuntu 24.04でビルドしたx86_64用です。動作確認には `dm-tool --version` または下記のオフライン診断を使えます。
 
-最新版を選ぶには以下を実行します。特定の版を導入するときは、最初の行の代わりに該当するタグを設定してください（例 `tag=v0.2.0`）。
+[公開済みの最新版](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)を選ぶ場合は次の行を実行します。特定の版を導入する場合は、そのReleaseに表示されたタグを `tag` に設定します。
 
 ```sh
 tag=$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)")
+```
+
+## 選んだ版を導入する
+
+```sh
 version=${tag#v}
 base="https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v$version"
 asset="dm-tool-$version-linux-x86_64"
@@ -57,7 +62,7 @@ CLIだけ必要な場合は `--features gui` を省略できます。更新は�
 
 ## tar.gz
 
-前述の `version`、`base`、`asset` を設定したシェルで実行します。
+アーカイブは任意のディレクトリに展開して使用できます。
 
 ```sh
 curl -fLO "$base/$asset.tar.gz"
@@ -81,4 +86,4 @@ dm-tool feedback 002 1101234567892A35 011:002
 dm-tool gui
 ```
 
-1行目はCAN接続を使わず、末尾に `MOS 42 °C winding 53 °C` と表示します。2行目はGUIを起動します。GUIはX11またはWaylandのグラフィカルセッション、OpenGL/EGL・表示ドライバ、XKBのライブラリを使用します。SocketCANの列挙にはiproute2が必要です。miseやtar.gzで導入する場合、これらはOS側で用意してください。配布バイナリの対象はglibc 2.39以降です。
+1行目はCAN接続を使わず、末尾に `MOS 42 °C winding 53 °C` と表示します。2行目はGUIを起動します。GUIはX11またはWaylandのグラフィカルセッション、OpenGL/EGL・表示ドライバ、XKBのライブラリを使用します。SocketCANの列挙にはiproute2、GUIからマニュアルを開くにはxdg-utilsが必要です。miseやtar.gzで導入する場合、これらはOS側で用意してください。配布バイナリの対象はglibc 2.39以降です。
