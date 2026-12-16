@@ -22,5 +22,5 @@ git_release_name = "v{{ version }}"
 git_release_body = """
 {{ changelog }}
 
-`tag=v{{ version }}` を設定し、[この版の導入手順](https://github.com/kotek-7/damiao-motor-debug-tool/blob/v{{ version }}/docs/installation.md#選んだ版を導入する)へ進んでください。
+[導入手順](https://github.com/kotek-7/damiao-motor-debug-tool/blob/v{{ version }}/docs/installation.md)
 """

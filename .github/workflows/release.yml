@@ -89,9 +89,6 @@ jobs:
           version: 0.5.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
-        with:
-          tool: git-cliff@2.14.2
       - id: assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -103,18 +100,8 @@ jobs:
           git fetch origin "refs/tags/$tag:refs/tags/$tag"
           [[ "$(git rev-parse "$tag^{commit}")" == "$SHA" ]]
           gh release view "$tag" --json isDraft --jq .isDraft | grep -qx true
-          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
-          range="$SHA"
-          if [[ -n "$previous" ]]; then
-            [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            git merge-base --is-ancestor "$previous" "$SHA"
-            range="$previous..$SHA"
-          fi
-          git-cliff --config cliff.toml --tag-pattern "^(${previous//./[.]}|${tag//./[.]})$" --strip header "$range" > "$RUNNER_TEMP/notes.md"
-          echo >> "$RUNNER_TEMP/notes.md"
-          printf '`tag=%s` を設定し、[この版の導入手順](https://github.com/%s/blob/%s/docs/installation.md#選んだ版を導入する)へ進んでください。\n' "$tag" "$GITHUB_REPOSITORY" "$tag" >> "$RUNNER_TEMP/notes.md"
           gh release upload "$tag" dist/assets/* --clobber
-          gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md" --draft=false --latest
+          gh release edit "$tag" --draft=false --latest
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   install:
