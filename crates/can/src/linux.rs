@@ -230,31 +230,43 @@ impl Channel for Connection {
         })
     }
 
+    fn try_receive(&mut self) -> Result<Option<Reception>, TransportError> {
+        match self.read_ready() {
+            Ok(rx) => Ok(Some(rx)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(io_error(e)),
+        }
+    }
+
     fn receive(&mut self, deadline: Instant) -> Result<Reception, TransportError> {
-        wait_io(self.fd(), PollFlags::POLLIN, deadline, || {
-            // Peek at the packet's origin before socketcan decodes it. This
-            // socket has a single reader, so both calls inspect the same packet.
-            // SAFETY: an empty iovec is valid for peeking at message flags.
-            // The kernel writes only the live msghdr; the socket stays borrowed.
-            let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
-            if unsafe { libc::recvmsg(self.fd().as_raw_fd(), &mut header, libc::MSG_PEEK) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let origin = if header.msg_flags & libc::MSG_CONFIRM != 0 {
-                Origin::OwnEcho
-            } else if header.msg_flags & libc::MSG_DONTROUTE != 0 {
-                Origin::LocalPeer
-            } else {
-                Origin::Bus
-            };
-            let raw = match &self.bus {
-                Bus::Classic(s) => s.read_frame()?.into(),
-                Bus::Mixed(s) => s.read_frame()?,
-            };
-            Ok(Reception {
-                origin,
-                frame: decode(raw)?,
-            })
+        wait_io(self.fd(), PollFlags::POLLIN, deadline, || self.read_ready())
+    }
+}
+
+impl Connection {
+    fn read_ready(&self) -> io::Result<Reception> {
+        // Peek at the packet's origin before socketcan decodes it. This
+        // socket has a single reader, so both calls inspect the same packet.
+        // SAFETY: an empty iovec is valid for peeking at message flags.
+        // The kernel writes only the live msghdr; the socket stays borrowed.
+        let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+        if unsafe { libc::recvmsg(self.fd().as_raw_fd(), &mut header, libc::MSG_PEEK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let origin = if header.msg_flags & libc::MSG_CONFIRM != 0 {
+            Origin::OwnEcho
+        } else if header.msg_flags & libc::MSG_DONTROUTE != 0 {
+            Origin::LocalPeer
+        } else {
+            Origin::Bus
+        };
+        let raw = match &self.bus {
+            Bus::Classic(s) => s.read_frame()?.into(),
+            Bus::Mixed(s) => s.read_frame()?,
+        };
+        Ok(Reception {
+            origin,
+            frame: decode(raw)?,
         })
     }
 }

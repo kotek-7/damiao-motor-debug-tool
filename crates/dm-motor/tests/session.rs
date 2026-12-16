@@ -24,6 +24,9 @@ struct Script {
     frames: VecDeque<Result<Reception, TransportError>>,
 }
 impl Channel for Script {
+    fn try_receive(&mut self) -> Result<Option<Reception>, TransportError> {
+        Ok(None)
+    }
     fn send(&mut self, _: &Frame, _: Instant) -> Result<(), TransportError> {
         Ok(())
     }
@@ -127,4 +130,27 @@ fn scan_bounds_duplicates_collisions_and_conflicting_rate() {
     assert_eq!(scan.candidates().len(), 2);
     assert!(scan.candidates()[0].conflicting_rate);
     assert_eq!(scan.candidates()[1].motor, motor(17, 3));
+}
+
+#[test]
+fn queued_duplicate_cannot_complete_the_next_read() {
+    struct MotorBus(VecDeque<Reception>, u8);
+    impl Channel for MotorBus {
+        fn try_receive(&mut self) -> Result<Option<Reception>, TransportError> {
+            Ok(self.0.pop_front())
+        }
+        fn send(&mut self, _: &Frame, _: Instant) -> Result<(), TransportError> {
+            self.1 += 1;
+            let r = reply(motor(1, 2), 14, self.1, Origin::Bus);
+            self.0.extend([r.clone(), r]);
+            Ok(())
+        }
+        fn receive(&mut self, _: Instant) -> Result<Reception, TransportError> {
+            self.0.pop_front().ok_or(TransportError::Timeout)
+        }
+    }
+    let mut c = Controller::new(MotorBus(VecDeque::new(), 0));
+    let r = motor(1, 2).read(14);
+    assert_eq!(c.read(r, limit(), |_| {}).unwrap()[0], 1);
+    assert_eq!(c.read(r, limit(), |_| {}).unwrap()[0], 2);
 }

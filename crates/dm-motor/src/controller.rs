@@ -58,6 +58,18 @@ impl<C: Channel> Controller<C> {
         }
     }
 
+    /// Receive unsolicited traffic while this single-owner connection is idle.
+    pub fn receive(&mut self, deadline: Instant) -> Result<Reception, TransportError> {
+        if self.disconnected {
+            return Err(TransportError::Disconnected);
+        }
+        let result = self.channel.receive(deadline);
+        if matches!(result, Err(TransportError::Disconnected)) {
+            self.disconnected = true;
+        }
+        result
+    }
+
     pub fn read(
         &mut self,
         read: RegisterRead,
@@ -73,6 +85,21 @@ impl<C: Channel> Controller<C> {
         }
         if Instant::now() >= deadline {
             return Err(TransportError::Timeout.into());
+        }
+        // Record old packets before submitting the next request. A duplicate
+        // already queued after a successful read cannot answer the next read.
+        loop {
+            if Instant::now() >= deadline {
+                return Err(TransportError::Timeout.into());
+            }
+            match self.channel.try_receive() {
+                Ok(Some(rx)) => trace(Traffic::Received(rx)),
+                Ok(None) => break,
+                Err(e) => {
+                    self.disconnected = matches!(e, TransportError::Disconnected);
+                    return Err(e.into());
+                }
+            }
         }
         let frame = read.request();
         if let Err(error) = self.channel.send(&frame, deadline) {
