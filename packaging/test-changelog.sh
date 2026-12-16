@@ -16,6 +16,7 @@ commit "docs: internal test log"
 git tag v1.0.1
 git-cliff --config "$config" --current --strip header > notes
 grep -F '記載はありません' notes
+commit 'feat: 変換処理に外部クレートを採用'
 commit 'feat: Show temperature'
 commit 'fix: Restore selection'
 commit 'fix: Restore selection'
@@ -30,5 +31,5 @@ grep -F 'Show temperature' notes
 test "$(grep -c 'Restore selection' notes)" = 1
 grep -F '&#91;link]' notes
 grep -F '&lt;img&gt;' notes
-if grep -Eq 'Initial display|internal test log|@someone|chore:' notes; then exit 1; fi
+if grep -Eq 'Initial display|internal test log|外部クレート|@someone|chore:' notes; then exit 1; fi
 test ! -e sentinel

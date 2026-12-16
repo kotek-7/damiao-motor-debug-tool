@@ -100,8 +100,8 @@ jobs:
           set -euo pipefail
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="dm-tool").version')
           tag="v$version"
-          git fetch origin "refs/tags/$tag"
-          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$SHA" ]]
+          git fetch origin "refs/tags/$tag:refs/tags/$tag"
+          [[ "$(git rev-parse "$tag^{commit}")" == "$SHA" ]]
           gh release view "$tag" --json isDraft --jq .isDraft | grep -qx true
           previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
           range="$SHA"
@@ -112,7 +112,7 @@ jobs:
           fi
           git-cliff --config cliff.toml --tag-pattern "^(${previous//./[.]}|${tag//./[.]})$" --strip header "$range" > "$RUNNER_TEMP/notes.md"
           echo >> "$RUNNER_TEMP/notes.md"
-          echo "[この版の導入手順](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/installation.md)" >> "$RUNNER_TEMP/notes.md"
+          printf '`tag=%s` を設定し、[この版の導入手順](https://github.com/%s/blob/%s/docs/installation.md#選んだ版を導入する)へ進んでください。\n' "$tag" "$GITHUB_REPOSITORY" "$tag" >> "$RUNNER_TEMP/notes.md"
           gh release upload "$tag" dist/assets/* --clobber
           gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md" --draft=false --latest
           echo "version=$version" >> "$GITHUB_OUTPUT"
