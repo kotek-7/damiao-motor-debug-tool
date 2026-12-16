@@ -1,33 +1,37 @@
 # Linuxへのインストール
 
-GitHub ReleasesではGUIとCLIを含む `dm-tool` を配布しています。バイナリはUbuntu 24.04でビルドしたx86_64用です。動作確認には `dm-tool --version` または下記のオフライン診断を使えます。
+GUIとCLIを含む `dm-tool` を、x86_64のLinux向けに配布しています。
 
-[公開済みの最新版](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)を選ぶ場合は次の行を実行します。特定の版を導入する場合は、そのReleaseに表示されたタグを `tag` に設定します。
+## Ubuntu
+
+Ubuntu 24.04以降ではaptリポジトリを登録して導入します。
+
+```sh
+sudo curl -fsSLo /etc/apt/sources.list.d/dm-tool.sources https://kotek-7.github.io/damiao-motor-debug-tool/apt/dm-tool.sources
+sudo apt update && sudo apt install dm-tool
+```
+
+アプリのメニューに **DAMIAO Motor Debug Tool** が追加されます。新しい版は `sudo apt update && sudo apt upgrade` で入ります。削除するときは、本体とリポジトリの登録を取り除きます。
+
+```sh
+sudo apt remove dm-tool
+sudo rm /etc/apt/sources.list.d/dm-tool.sources
+```
+
+## 版を選ぶ
+
+以降の方法では、最初に導入する版を変数に設定します。次の例は[公開済みの最新版](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)を選びます。特定の版を導入する場合は、そのReleaseに表示されたタグを `tag` に設定します。
 
 ```sh
 tag=$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)")
-```
-
-## 選んだ版を導入する
-
-```sh
 version=${tag#v}
 base="https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v$version"
 asset="dm-tool-$version-linux-x86_64"
 ```
 
-## Ubuntu・Fedora
+## Fedora
 
-**Ubuntu 24.04** ではdebを取得し、依存ライブラリと一緒にインストールします。
-
-```sh
-curl -fLO "$base/SHA256SUMS"
-curl -fLO "$base/$asset.deb"
-grep -F "  $asset.deb" SHA256SUMS | sha256sum -c -
-sudo apt install "./$asset.deb"
-```
-
-**Fedora 44** では同じ手順でrpmを選びます。
+Fedora 44ではrpmを取得し、依存ライブラリと一緒にインストールします。
 
 ```sh
 curl -fLO "$base/SHA256SUMS"
@@ -36,9 +40,7 @@ grep -F "  $asset.rpm" SHA256SUMS | sha256sum -c -
 sudo dnf install "./$asset.rpm"
 ```
 
-アプリのメニューに **DAMIAO Motor Debug Tool** が追加され、パッケージを削除すると消えます。
-
-どちらもローカルファイルから導入します。新しい版へ更新するには、その版のパッケージを取得して同じインストール操作を実行します。削除は `sudo apt remove dm-tool` または `sudo dnf remove dm-tool` です。
+アプリのメニューにも追加されます。更新は、新しい版のrpmで同じ操作を行います。削除は `sudo dnf remove dm-tool` です。
 
 ## mise
 

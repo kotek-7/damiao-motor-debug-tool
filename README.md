@@ -21,8 +21,8 @@
 **Ubuntu 24.04**
 
 ```sh
-url=$(curl -fsSL https://api.github.com/repos/kotek-7/damiao-motor-debug-tool/releases/latest | grep -o 'https://[^"]*\.deb')
-curl -fLO "$url" && sudo apt install "./${url##*/}"
+sudo curl -fsSLo /etc/apt/sources.list.d/dm-tool.sources https://kotek-7.github.io/damiao-motor-debug-tool/apt/dm-tool.sources
+sudo apt update && sudo apt install dm-tool
 ```
 
 <details>
