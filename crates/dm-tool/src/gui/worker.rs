@@ -1,3 +1,4 @@
+use super::periodic::{self, Periodic, Schedule};
 use crate::simulator::Simulator;
 use can::{Channel, Frame, Reception, TransportError};
 use dm_motor::{Candidate, Controller, CurrentBandwidth, Discovery, Motor, Traffic};
@@ -13,14 +14,21 @@ use std::{
 
 pub(super) enum Command {
     Discover,
+    Stream(Schedule),
+    StopStream,
+    Enable(Motor, bool),
     Read(Motor, u8),
     SetBandwidth(Motor, CurrentBandwidth),
+    ReadBatch(Motor),
+    WriteBatch(Motor, Vec<dm_motor::GainEdit>),
 }
 pub(super) enum ResultEvent {
     Connected,
+    Streaming(bool, String),
     Found(Vec<Candidate>),
     Value(Motor, u8, [u8; 4]),
     Verified(Motor, [u8; 4], CurrentBandwidth),
+    Batch(Motor, Vec<dm_motor::BatchRow>),
     Failed(String),
     Closed(String),
 }
@@ -34,6 +42,7 @@ pub(super) struct Worker {
     pub records: Receiver<Record>,
     pub dropped: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
+    pub cancel_batch: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Drop for Worker {
@@ -46,7 +55,11 @@ impl Drop for Worker {
 }
 
 impl Worker {
+    #[cfg(test)]
     pub fn start(vcan: Option<String>) -> Self {
+        Self::open(vcan, false)
+    }
+    pub fn open(vcan: Option<String>, distinct: bool) -> Self {
         let (commands, rx) = mpsc::sync_channel(1);
         let (tx, results) = mpsc::channel();
         let (trace, records) = mpsc::sync_channel(512);
@@ -54,6 +67,8 @@ impl Worker {
         let lost = Arc::clone(&dropped);
         let closed = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&closed);
+        let cancel_batch = Arc::new(AtomicBool::new(false));
+        let cancel = cancel_batch.clone();
         let thread = thread::spawn(move || {
             let start = Instant::now();
             let log = |traffic| {
@@ -68,11 +83,25 @@ impl Worker {
                 }
             };
             let result = match vcan {
-                None => run(Simulator::default(), &rx, &tx, &stop, log),
+                None => run(
+                    Simulator::with_distinct_masters(distinct),
+                    &rx,
+                    &tx,
+                    &stop,
+                    &cancel,
+                    log,
+                ),
                 #[cfg(target_os = "linux")]
-                Some(name) => {
-                    (|| run(can::Connection::open_virtual(&name)?, &rx, &tx, &stop, log))()
-                }
+                Some(name) => (|| {
+                    run(
+                        can::Connection::open_virtual(&name)?,
+                        &rx,
+                        &tx,
+                        &stop,
+                        &cancel,
+                        log,
+                    )
+                })(),
                 #[cfg(not(target_os = "linux"))]
                 Some(_) => Err(TransportError::Unsupported("vcan requires Linux")),
             };
@@ -86,6 +115,7 @@ impl Worker {
             records,
             dropped,
             closed,
+            cancel_batch,
             thread: Some(thread),
         }
     }
@@ -101,6 +131,7 @@ fn run<C: Channel>(
     commands: &Receiver<Command>,
     results: &mpsc::Sender<ResultEvent>,
     stop: &AtomicBool,
+    cancel: &AtomicBool,
     mut log: impl FnMut(Traffic),
 ) -> Result<(), TransportError> {
     let _ = results.send(ResultEvent::Connected);
@@ -112,7 +143,7 @@ fn run<C: Channel>(
         }
         match commands.try_recv() {
             Ok(Command::Discover) => break,
-            Ok(Command::Read(..) | Command::SetBandwidth(..)) => {
+            Ok(_) => {
                 let _ = results.send(ResultEvent::Failed("discover motors first".into()));
             }
             Err(TryRecvError::Disconnected) => return Ok(()),
@@ -131,11 +162,62 @@ fn run<C: Channel>(
     }
     let _ = results.send(ResultEvent::Found(scan.candidates().to_vec()));
     let mut reader = Controller::simulated(channel);
+    let motors: Vec<_> = scan.candidates().iter().map(|c| c.motor).collect();
+    let mut stream: Option<Periodic> = None;
     loop {
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
         match commands.try_recv() {
+            Ok(Command::StopStream) => {
+                stream = None;
+                let _ = results.send(ResultEvent::Streaming(
+                    false,
+                    "Periodic transmission stopped".into(),
+                ));
+            }
+            Ok(Command::Stream(settings)) => {
+                let previous = stream.take();
+                let event = if !scan.is_unique_target(settings.motor)
+                    || previous
+                        .as_ref()
+                        .is_some_and(|p| p.settings.motor != settings.motor)
+                {
+                    ResultEvent::Streaming(false, "Stopped: target changed or ambiguous".into())
+                } else {
+                    match Periodic::new(settings, &motors) {
+                        Ok(p) => {
+                            stream = Some(p);
+                            ResultEvent::Streaming(true, "Periodic transmission active".into())
+                        }
+                        Err(e) => ResultEvent::Streaming(false, format!("Stopped: {e}")),
+                    }
+                };
+                let _ = results.send(event);
+            }
+            Ok(_) if stream.is_some() => {
+                let _ = results.send(ResultEvent::Failed(
+                    "stop periodic transmission before changing settings".into(),
+                ));
+            }
+            Ok(Command::Enable(m, enabled)) => {
+                let event = if !scan.is_unique_target(m) {
+                    ResultEvent::Failed("ambiguous target".into())
+                } else {
+                    match periodic::enable(&mut reader, m, &motors, enabled, &mut log) {
+                        Ok(()) => ResultEvent::Streaming(
+                            false,
+                            format!(
+                                "ESC {:03X} {} feedback observed",
+                                m.esc.as_raw(),
+                                if enabled { "enabled" } else { "disabled" }
+                            ),
+                        ),
+                        Err(e) => ResultEvent::Failed(e.to_string()),
+                    }
+                };
+                let _ = results.send(event);
+            }
             Ok(Command::Read(motor, rid)) => {
                 if !matches!(rid, 14 | 24 | 36)
                     || !scan
@@ -158,6 +240,29 @@ fn run<C: Channel>(
                     };
                 let _ = results.send(event);
             }
+            Ok(Command::ReadBatch(m)) if scan.is_unique_target(m) => {
+                let rows = reader.read_batch(
+                    m,
+                    || cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire),
+                    &mut log,
+                );
+                let _ = results.send(ResultEvent::Batch(m, rows));
+            }
+            Ok(Command::WriteBatch(m, edits)) if scan.is_unique_target(m) => {
+                let event = match reader.write_batch(
+                    m,
+                    &edits,
+                    || cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire),
+                    &mut log,
+                ) {
+                    Ok(rows) => ResultEvent::Batch(m, rows),
+                    Err(e) => ResultEvent::Failed(e.to_string()),
+                };
+                let _ = results.send(event);
+            }
+            Ok(Command::ReadBatch(_) | Command::WriteBatch(_, _)) => {
+                let _ = results.send(ResultEvent::Failed("ambiguous register target".into()));
+            }
             Ok(Command::SetBandwidth(motor, value)) => {
                 let event = if !scan.is_unique_target(motor) {
                     ResultEvent::Failed("conflicting scan results for the write address".into())
@@ -178,7 +283,26 @@ fn run<C: Channel>(
                 let _ = results.send(ResultEvent::Failed("reconnect to start a new scan".into()));
             }
             Err(TryRecvError::Disconnected) => return Ok(()),
-            Err(TryRecvError::Empty) => match reader.receive(until(TICK)) {
+            Err(TryRecvError::Empty)
+                if stream.as_ref().is_some_and(|s| Instant::now() >= s.next) =>
+            {
+                let s = stream.as_mut().unwrap();
+                let message = match s.tick(&mut reader, &motors, &mut log) {
+                    Ok((_, false)) => continue,
+                    Ok((_, true)) => "Periodic count completed".into(),
+                    Err(dm_motor::ReadError::Transport(TransportError::Disconnected)) => {
+                        return Err(TransportError::Disconnected);
+                    }
+                    Err(e) => format!("Periodic transmission stopped: {e}"),
+                };
+                stream = None;
+                let _ = results.send(ResultEvent::Streaming(false, message));
+            }
+            Err(TryRecvError::Empty) => match reader.receive(
+                stream
+                    .as_ref()
+                    .map_or(until(TICK), |s| s.next.min(until(TICK))),
+            ) {
                 Ok(frame) => log(Traffic::Received(frame)),
                 Err(TransportError::Timeout) => {}
                 Err(e) => return Err(e),
@@ -313,5 +437,63 @@ fn vcan_gui_worker_discovers_and_reads_both_motors() {
         };
         assert_eq!(m, target.motor);
         assert_eq!(v, [m.esc.as_raw() as u8, 0, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::periodic::Request;
+    use super::*;
+    #[test]
+    fn scheduler_updates_stops_and_reconnects_without_replaying() {
+        let w = Worker::open(None, true);
+        let next = || w.results.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert!(matches!(next(), ResultEvent::Connected));
+        w.commands.send(Command::Discover).unwrap();
+        let ResultEvent::Found(found) = next() else {
+            panic!()
+        };
+        let motor = found[0].motor;
+        let mut schedule = Schedule {
+            motor,
+            request: Request::Status,
+            interval: Duration::from_millis(5),
+            count: None,
+        };
+        w.commands.send(Command::Stream(schedule)).unwrap();
+        assert!(matches!(next(), ResultEvent::Streaming(true, _)));
+        std::thread::sleep(Duration::from_millis(30));
+        schedule.count = Some(2);
+        w.commands.send(Command::Stream(schedule)).unwrap();
+        assert!(matches!(next(), ResultEvent::Streaming(true, _)));
+        assert!(matches!(next(),ResultEvent::Streaming(false,msg) if msg.contains("completed")));
+        w.commands
+            .send(Command::Stream(Schedule {
+                count: None,
+                ..schedule
+            }))
+            .unwrap();
+        assert!(matches!(next(), ResultEvent::Streaming(true, _)));
+        w.commands.send(Command::StopStream).unwrap();
+        assert!(matches!(next(), ResultEvent::Streaming(false, _)));
+        let records: Vec<_> = w.records.try_iter().collect();
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(&r.traffic,Traffic::Submitted(f) if *f==motor.status_request()))
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            !w.records
+                .try_iter()
+                .any(|r| matches!(r.traffic, Traffic::Submitted(_)))
+        );
+        drop(w);
+        let w = Worker::open(None, true);
+        assert!(matches!(
+            w.results.recv_timeout(Duration::from_secs(1)),
+            Ok(ResultEvent::Connected)
+        ));
+        assert!(w.records.try_recv().is_err());
     }
 }

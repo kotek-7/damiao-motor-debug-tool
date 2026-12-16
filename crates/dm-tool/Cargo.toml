@@ -10,5 +10,7 @@ can.workspace = true
 dm-motor.workspace = true
 eframe = { version = "0.37", optional = true, default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 
+egui_plot = { version = "0.38", optional = true }
+
 [features]
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:egui_plot"]

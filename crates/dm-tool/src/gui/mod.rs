@@ -1,8 +1,12 @@
+mod appearance;
+mod batch;
+mod periodic;
+mod waveform;
 mod worker;
 
 use can::{Id, Origin};
 use dm_motor::{Candidate, CurrentBandwidth, Motor, Traffic};
-use eframe::egui::{self, FontId, ScrollArea, TextStyle};
+use eframe::egui::{self, ScrollArea};
 use std::{collections::VecDeque, sync::atomic::Ordering, time::Duration};
 use worker::{Command, Record, ResultEvent, Worker};
 
@@ -16,25 +20,7 @@ pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
-            cc.egui_ctx.global_style_mut(|style| {
-                let visual = &mut style.visuals;
-                visual.panel_fill = egui::Color32::from_rgb(24, 31, 39);
-                visual.override_text_color = Some(egui::Color32::from_rgb(236, 241, 245));
-                let border = egui::Stroke::new(1., egui::Color32::from_rgb(142, 160, 174));
-                visual.widgets.inactive.bg_stroke = border;
-                visual.widgets.hovered.bg_stroke = border;
-                visual.widgets.active.bg_stroke = egui::Stroke::new(2., egui::Color32::WHITE);
-                style.spacing.button_padding = egui::vec2(8., 4.);
-                style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-                for (role, size) in [
-                    (TextStyle::Body, 16.),
-                    (TextStyle::Button, 16.),
-                    (TextStyle::Heading, 20.),
-                    (TextStyle::Small, 14.),
-                ] {
-                    style.text_styles.insert(role, FontId::proportional(size));
-                }
-            });
+            cc.egui_ctx.global_style_mut(appearance::configure);
             Ok(Box::new(App::new(vcan)))
         }),
     )
@@ -47,6 +33,11 @@ struct App {
     status: String,
     connected: bool,
     busy: bool,
+    batch: batch::BatchPanel,
+    waveform: waveform::Waveform,
+    streaming: bool,
+    distinct: bool,
+    batch_active: bool,
     scanned: bool,
     candidates: Vec<Candidate>,
     selected: Option<Motor>,
@@ -66,6 +57,11 @@ impl App {
             status: "Disconnected".into(),
             connected: false,
             busy: false,
+            batch: Default::default(),
+            waveform: Default::default(),
+            streaming: false,
+            distinct: false,
+            batch_active: false,
             scanned: false,
             candidates: vec![],
             selected: None,
@@ -78,8 +74,10 @@ impl App {
         }
     }
     fn connect(&mut self) {
+        let distinct = self.distinct;
         *self = Self::new(self.vcan.clone());
-        self.worker = Some(Worker::start(self.vcan.clone()));
+        self.distinct = distinct;
+        self.worker = Some(Worker::open(self.vcan.clone(), self.distinct));
         self.status = "Connecting".into();
     }
     fn close(&mut self, message: String) {
@@ -88,6 +86,8 @@ impl App {
         self.busy = false;
         self.status = message;
         self.value = None;
+        self.batch_active = false;
+        self.streaming = false;
         self.candidates.clear();
         self.selected = None;
     }
@@ -96,7 +96,9 @@ impl App {
             return;
         };
         self.dropped = worker.dropped.load(Ordering::Relaxed);
+        let motors: Vec<_> = self.candidates.iter().map(|c| c.motor).collect();
         for record in worker.records.try_iter().take(512) {
+            self.waveform.observe(&record, &motors);
             if self.history.len() == 512 {
                 self.history.pop_front();
                 self.evicted += 1;
@@ -107,6 +109,10 @@ impl App {
         while let Ok(result) = worker.results.try_recv() {
             self.busy = false;
             match result {
+                ResultEvent::Streaming(active, status) => {
+                    self.streaming = active;
+                    self.status = status;
+                }
                 ResultEvent::Connected => {
                     self.connected = true;
                     self.status = "Connected".into();
@@ -132,7 +138,12 @@ impl App {
                         bandwidth.value()
                     );
                 }
+                ResultEvent::Batch(m, rows) => {
+                    self.batch_active = false;
+                    self.status = self.batch.finish(m, rows);
+                }
                 ResultEvent::Failed(message) => {
+                    self.batch_active = false;
                     self.status = format!("Failed: {message}");
                 }
                 ResultEvent::Closed(message) => closed = Some(message),
@@ -193,6 +204,9 @@ impl eframe::App for App {
                     || "Simulated motors".into(),
                     |s| format!("Virtual CAN · {s}"),
                 ));
+                if self.vcan.is_none() && self.worker.is_none() {
+                    ui.checkbox(&mut self.distinct, "Separate simulated master IDs");
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(self.worker.is_none(), egui::Button::new("Connect"))
@@ -219,7 +233,7 @@ impl eframe::App for App {
                         self.close("Disconnected by operator".into());
                     }
                 });
-                ui.label(&self.status);
+                appearance::status(ui, &self.status);
                 ScrollArea::vertical().id_salt("content").show(ui, |ui| {
                     if self.connected && !self.scanned && !self.busy {
                         ui.label("Discover motors to select a target.");
@@ -228,7 +242,7 @@ impl eframe::App for App {
                         ui.separator();
                         ui.heading("Registers");
                         let previous = (self.selected, self.rid);
-                        ui.add_enabled_ui(!self.busy, |ui| {
+                        ui.add_enabled_ui(!self.busy && !self.streaming, |ui| {
                             for c in &self.candidates {
                                 let m = c.motor;
                                 let label = format!(
@@ -265,6 +279,9 @@ impl eframe::App for App {
                                 );
                             }
                         });
+                        if previous.0 != self.selected {
+                            self.batch = Default::default();
+                        }
                         if previous != (self.selected, self.rid) {
                             self.value = None;
                             self.status = "Ready to read".into();
@@ -316,6 +333,44 @@ impl eframe::App for App {
                         }
                     }
                     ui.separator();
+                    if self.connected
+                        && self.scanned
+                        && let Some(m) = self.selected
+                    {
+                        let unique = self
+                            .candidates
+                            .iter()
+                            .filter(|c| c.motor.esc == m.esc)
+                            .count()
+                            == 1;
+                        if let Some(cmd) =
+                            self.batch
+                                .show(ui, m, unique && !self.busy && !self.streaming)
+                        {
+                            if let Some(w) = &self.worker {
+                                w.cancel_batch.store(false, Ordering::Release);
+                            }
+                            self.batch_active = true;
+                            self.submit(cmd, "Processing register batch");
+                        }
+                        if self.batch_active
+                            && ui.button("Cancel after current register").clicked()
+                            && let Some(w) = &self.worker
+                        {
+                            w.cancel_batch.store(true, Ordering::Release);
+                            self.status = "Cancelling after current register".into();
+                        }
+                    }
+                    let motors: Vec<_> = self.candidates.iter().map(|c| c.motor).collect();
+                    if let Some(command) = self.waveform.show(
+                        ui,
+                        self.selected,
+                        &motors,
+                        self.connected && self.scanned && !self.busy,
+                        self.streaming,
+                    ) {
+                        self.submit(command, "Updating transmission");
+                    }
                     ui.heading("CAN traffic");
                     ui.label(format!(
                         "{} records · {} dropped · {} evicted",
