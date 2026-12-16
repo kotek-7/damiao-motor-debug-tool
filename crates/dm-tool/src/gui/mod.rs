@@ -98,7 +98,7 @@ struct App {
     zoom: f32,
     source: Source,
     captured_channel: String,
-    devices: Vec<(String, bool, String)>,
+    devices: Vec<(String, u32, bool, String)>,
     worker: Option<Worker>,
     status: String,
     connected: bool,
@@ -156,6 +156,11 @@ impl App {
         #[cfg(target_os = "linux")]
         match can::interfaces() {
             Ok(links) => {
+                let selected_index = self
+                    .devices
+                    .iter()
+                    .find(|(name, _, _, _)| name == self.source.channel())
+                    .map(|(_, index, _, _)| *index);
                 self.devices = links
                     .into_iter()
                     .map(|i| {
@@ -166,14 +171,13 @@ impl App {
                         } else {
                             i.name.clone()
                         };
-                        (i.name, i.virtual_can && i.up, label)
+                        (i.name, i.index, i.virtual_can && i.up, label)
                     })
                     .collect();
                 if let Source::Interface(n) = &self.source
-                    && !self
-                        .devices
-                        .iter()
-                        .any(|(name, enabled, _)| name == n && *enabled)
+                    && !self.devices.iter().any(|(name, index, enabled, _)| {
+                        name == n && *enabled && selected_index.is_none_or(|old| old == *index)
+                    })
                 {
                     self.source = Source::Interface(String::new());
                 }
@@ -203,7 +207,12 @@ impl App {
             Source::Interface(name) => Some(name.clone()),
             Source::Simulation => None,
         };
-        self.worker = Some(Worker::open(link, self.distinct));
+        let index = self
+            .devices
+            .iter()
+            .find(|(n, _, _, _)| Some(n) == link.as_ref())
+            .map(|(_, index, _, _)| *index);
+        self.worker = Some(Worker::open(link, self.distinct, index));
         self.status = "Connecting".into();
     }
     fn close(&mut self, message: String) {
@@ -342,7 +351,7 @@ impl eframe::App for App {
                 ui.set_min_size(ui.available_size());
                 ui.heading("CAN devices");
                 if self.worker.is_none() {
-                    for (name, enabled, label) in &self.devices {
+                    for (name, _, enabled, label) in &self.devices {
                         ui.add_enabled_ui(*enabled, |ui| {
                             ui.radio_value(
                                 &mut self.source,

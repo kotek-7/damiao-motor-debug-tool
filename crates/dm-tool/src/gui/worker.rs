@@ -64,9 +64,9 @@ impl Worker {
 impl Worker {
     #[cfg(test)]
     pub fn start(vcan: Option<String>) -> Self {
-        Self::open(vcan, false)
+        Self::open(vcan, false, None)
     }
-    pub fn open(vcan: Option<String>, distinct: bool) -> Self {
+    pub fn open(vcan: Option<String>, distinct: bool, expected_index: Option<u32>) -> Self {
         let (commands, rx) = mpsc::sync_channel(1);
         let (tx, results) = mpsc::channel();
         let (trace, records) = mpsc::sync_channel(512);
@@ -100,14 +100,11 @@ impl Worker {
                 ),
                 #[cfg(target_os = "linux")]
                 Some(name) => (|| {
-                    run(
-                        can::Connection::open_virtual(&name)?,
-                        &rx,
-                        &tx,
-                        &stop,
-                        &cancel,
-                        log,
-                    )
+                    let bus = can::Connection::open_virtual(&name)?;
+                    if expected_index.is_some_and(|i| i != bus.interface().index) {
+                        return Err(TransportError::Disconnected);
+                    }
+                    run(bus, &rx, &tx, &stop, &cancel, log)
                 })(),
                 #[cfg(not(target_os = "linux"))]
                 Some(_) => Err(TransportError::Unsupported("vcan requires Linux")),
@@ -486,6 +483,12 @@ mod load_tests {
 #[ignore = "requires DM_VCAN_A with a separate dm-tool simulate-vcan peer"]
 fn vcan_gui_worker_discovers_and_reads_both_motors() {
     let name = std::env::var("DM_VCAN_A").unwrap();
+    let stale = Worker::open(Some(name.clone()), false, Some(0));
+    assert!(matches!(
+        stale.results.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ResultEvent::Closed(_)
+    ));
+    assert!(stale.records.try_recv().is_err());
     let worker = Worker::start(Some(name));
     let next = || worker.results.recv_timeout(Duration::from_secs(4)).unwrap();
     assert!(matches!(next(), ResultEvent::Connected));
@@ -513,7 +516,7 @@ mod integration_tests {
     use super::*;
     #[test]
     fn scheduler_updates_stops_and_reconnects_without_replaying() {
-        let w = Worker::open(None, true);
+        let w = Worker::open(None, true, None);
         let next = || w.results.recv_timeout(Duration::from_secs(4)).unwrap();
         assert!(matches!(next(), ResultEvent::Connected));
         w.commands.send(Command::Discover).unwrap();
@@ -556,7 +559,7 @@ mod integration_tests {
                 .any(|r| matches!(r.traffic, Traffic::Submitted(_)))
         );
         drop(w);
-        let w = Worker::open(None, true);
+        let w = Worker::open(None, true, None);
         assert!(matches!(
             w.results.recv_timeout(Duration::from_secs(1)),
             Ok(ResultEvent::Connected)
@@ -570,7 +573,7 @@ mod integration_tests {
 #[ignore = "requires DM_VCAN_A with simulate-vcan --distinct-masters running in a separate process"]
 fn vcan_batch_and_periodic_velocity() {
     use dm_motor::{GainEdit, RowResult};
-    let worker = Worker::open(Some(std::env::var("DM_VCAN_A").unwrap()), false);
+    let worker = Worker::open(Some(std::env::var("DM_VCAN_A").unwrap()), false, None);
     let next = || worker.results.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(next(), ResultEvent::Connected));
     worker.commands.send(Command::Discover).unwrap();
