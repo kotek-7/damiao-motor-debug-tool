@@ -29,3 +29,24 @@ impl RegisterRead {
             .then_some([a, b, c, d])
     }
 }
+
+mod controller;
+pub use controller::{Controller, ReadError, Traffic};
+mod discovery;
+pub use discovery::{Candidate, Discovery};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Motor {
+    pub esc: StandardId,
+    pub master: StandardId,
+}
+
+impl Motor {
+    pub fn read(self, rid: u8) -> RegisterRead {
+        RegisterRead {
+            esc: self.esc,
+            master: self.master,
+            rid,
+        }
+    }
+}

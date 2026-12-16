@@ -1,0 +1,110 @@
+use crate::RegisterRead;
+use can::{Channel, Frame, Origin, Reception, TransportError};
+use std::{collections::HashSet, error::Error, fmt, time::Instant};
+
+#[derive(Debug, Clone)]
+pub enum Traffic {
+    Submitted(Frame),
+    Received(Reception),
+}
+
+#[derive(Debug)]
+pub enum ReadError {
+    Transport(TransportError),
+    UnresolvedPreviousRead,
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(e) => e.fmt(f),
+            Self::UnresolvedPreviousRead => {
+                f.write_str("previous read timed out; identical replies cannot be correlated")
+            }
+        }
+    }
+}
+impl Error for ReadError {}
+impl From<TransportError> for ReadError {
+    fn from(e: TransportError) -> Self {
+        Self::Transport(e)
+    }
+}
+
+/// Serial register reads on one owned channel. A timed-out reply has no
+/// transaction ID; keep its key unresolved for this session.
+pub struct Controller<C> {
+    channel: C,
+    accept_local_peer: bool,
+    unresolved: HashSet<(u16, u16, u8)>,
+    disconnected: bool,
+}
+
+impl<C: Channel> Controller<C> {
+    pub fn new(channel: C) -> Self {
+        Self {
+            channel,
+            accept_local_peer: false,
+            unresolved: HashSet::new(),
+            disconnected: false,
+        }
+    }
+
+    /// For an explicitly simulated bus whose other endpoint is a local process.
+    pub fn simulated(channel: C) -> Self {
+        Self {
+            accept_local_peer: true,
+            ..Self::new(channel)
+        }
+    }
+
+    pub fn read(
+        &mut self,
+        read: RegisterRead,
+        deadline: Instant,
+        mut trace: impl FnMut(Traffic),
+    ) -> Result<[u8; 4], ReadError> {
+        let key = (read.master.as_raw(), read.esc.as_raw(), read.rid);
+        if self.disconnected {
+            return Err(TransportError::Disconnected.into());
+        }
+        if self.unresolved.contains(&key) {
+            return Err(ReadError::UnresolvedPreviousRead);
+        }
+        if Instant::now() >= deadline {
+            return Err(TransportError::Timeout.into());
+        }
+        let frame = read.request();
+        if let Err(error) = self.channel.send(&frame, deadline) {
+            self.disconnected = matches!(error, TransportError::Disconnected);
+            return Err(error.into());
+        }
+        trace(Traffic::Submitted(frame));
+        // Any failure after send leaves the reply outstanding, even an I/O error.
+        self.unresolved.insert(key);
+        loop {
+            if Instant::now() >= deadline {
+                return Err(TransportError::Timeout.into());
+            }
+            let rx = match self.channel.receive(deadline) {
+                Ok(rx) => rx,
+                Err(e) => {
+                    self.disconnected = matches!(e, TransportError::Disconnected);
+                    return Err(e.into());
+                }
+            };
+            let eligible = rx.origin == Origin::Bus
+                || (self.accept_local_peer && rx.origin == Origin::LocalPeer);
+            let value = eligible.then(|| read.reply_value(&rx.frame)).flatten();
+            let arrived = Instant::now();
+            trace(Traffic::Received(rx));
+            if arrived >= deadline {
+                return Err(TransportError::Timeout.into());
+            }
+            if let Some(value) = value {
+                self.unresolved.remove(&key);
+                return Ok(value);
+            }
+        }
+    }
+}
