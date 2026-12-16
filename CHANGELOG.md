@@ -1,4 +1,10 @@
 # Changelog
+## [0.6.0](https://github.com/kotek-7/damiao-motor-debug-tool/compare/v0.5.0...v0.6.0)
+
+### 新機能
+
+- デスクトップアプリとしてメニューに登録
+
 ## [0.5.0](https://github.com/kotek-7/damiao-motor-debug-tool/compare/v0.4.0...v0.5.0)
 
 ### 修正
