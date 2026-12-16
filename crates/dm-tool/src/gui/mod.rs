@@ -585,15 +585,6 @@ impl App {
         }
     }
     fn display_options(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!(
-            "DAMIAO Motor Debug Tool {} · MIT",
-            env!("CARGO_PKG_VERSION")
-        ));
-        ui.label("Third-party licenses: THIRD-PARTY.txt in the archive or /usr/share/licenses/dm-tool/THIRD-PARTY.txt");
-        ui.hyperlink_to(
-            "Manual and offline test instructions",
-            "https://github.com/kotek-7/damiao-motor-debug-tool#readme",
-        );
         ui.horizontal_wrapped(|ui| {
             ui.label("Display zoom");
             for (name, factor) in [("100%", 1.), ("150%", 1.5), ("200%", 2.)] {
@@ -612,6 +603,17 @@ impl App {
                 Err(e) => format!("Failed: {e}"),
             };
         }
+        ui.collapsing("About and licenses", |ui| {
+        ui.label(format!(
+            "DAMIAO Motor Debug Tool {} · MIT",
+            env!("CARGO_PKG_VERSION")
+        ));
+        ui.label("Third-party licenses: THIRD-PARTY.txt in the archive or /usr/share/licenses/dm-tool/THIRD-PARTY.txt");
+        ui.hyperlink_to(
+            "Manual and offline test instructions",
+            "https://github.com/kotek-7/damiao-motor-debug-tool#readme",
+        );
+        });
     }
     fn traffic(&mut self, ui: &mut egui::Ui) {
         if !self.archives.is_empty() {

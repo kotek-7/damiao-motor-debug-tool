@@ -130,8 +130,11 @@ try:
         for c in value:
             key(c)
 
-    edit("I_BW · current 1200", "1500")
-    edit("KP_ASR · current 1", "4")
+    assert not any(n == "New I_BW" for _, n, _, _ in tree())
+    tab("Show failed registers only")
+    tab("Edit gains")
+    edit("New I_BW", "1500")
+    edit("New KP_ASR", "4")
     tab("Write and verify 2 changes")
     wait("ESC 011 batch: 2 complete, 0 failed, 0 skipped")
     tab("Batch registers")

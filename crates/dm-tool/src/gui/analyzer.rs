@@ -225,6 +225,26 @@ impl Analyzer {
             dropped,
             self.first
         ));
+        if self.filter != Filter::default() {
+            ui.horizontal_wrapped(|ui| {
+                for (label, value) in [
+                    ("Direction", &self.filter.direction),
+                    ("Frame", &self.filter.kind),
+                    ("ID (hex)", &self.filter.id),
+                    ("Payload bytes", &self.filter.length),
+                    ("Identifier", &self.filter.extended),
+                    ("Flag", &self.filter.flag),
+                ] {
+                    if !value.is_empty() {
+                        ui.strong(format!("{label}: {value}"));
+                    }
+                }
+                if ui.button("Clear filters").clicked() {
+                    self.filter = Filter::default();
+                    self.refilter();
+                }
+            });
+        }
         ui.collapsing("Filters and export", |ui| {
             let old = self.filter.clone();
             ui.horizontal_wrapped(|ui| {
@@ -318,25 +338,55 @@ impl Analyzer {
                 self.baseline = self.counts;
             }
         });
-        egui::ScrollArea::both()
-            .id_salt("traffic")
-            .max_height(280.)
-            .show_rows(ui, 20., self.visible.len(), |ui, range| {
-                for i in range {
-                    let seq = self.visible[i];
-                    let text = super::record_text(self.record(seq));
-                    let selected = self.selected.contains(&seq);
-                    if ui
-                        .selectable_label(selected, egui::RichText::new(text).monospace())
-                        .clicked()
-                    {
-                        if selected {
-                            self.selected.remove(&seq);
-                        } else {
-                            self.selected.insert(seq);
+        egui::ScrollArea::horizontal()
+            .id_salt("traffic_columns")
+            .show(ui, |ui| {
+                ui.monospace(format!(
+                    "{:>9}  {:<10} {:<8} {:<10} {:>3}  {}",
+                    "Time (ms)", "Direction", "ID (hex)", "Frame", "DLC", "Data (hex)"
+                ));
+                egui::ScrollArea::vertical()
+                    .id_salt("traffic")
+                    .max_height(280.)
+                    .show_rows(ui, 20., self.visible.len(), |ui, range| {
+                        for i in range {
+                            let seq = self.visible[i];
+                            let record = self.record(seq);
+                            let (direction, frame) = parts(record);
+                            let (extended, id) = identifier(frame.id());
+                            let id = if extended {
+                                format!("{id:08X}")
+                            } else {
+                                format!("{id:03X}")
+                            };
+                            let mut kind = format(frame).to_owned();
+                            if let Format::Fd { brs, esi } = frame.format() {
+                                if brs {
+                                    kind.push_str("+BRS");
+                                }
+                                if esi {
+                                    kind.push_str("+ESI");
+                                }
+                            }
+                            let text = format!(
+                                "{:>9}  {direction:<10} {id:<8} {kind:<10} {:>3}  {}",
+                                record.elapsed.as_millis(),
+                                frame.dlc(),
+                                super::super::hex(frame.data())
+                            );
+                            let selected = self.selected.contains(&seq);
+                            if ui
+                                .selectable_label(selected, egui::RichText::new(text).monospace())
+                                .clicked()
+                            {
+                                if selected {
+                                    self.selected.remove(&seq);
+                                } else {
+                                    self.selected.insert(seq);
+                                }
+                            }
                         }
-                    }
-                }
+                    });
             });
     }
 }
