@@ -62,3 +62,6 @@ impl Motor {
 
 mod bandwidth;
 pub use bandwidth::{CurrentBandwidth, VerificationError};
+
+mod feedback;
+pub use feedback::{Feedback, FeedbackError};

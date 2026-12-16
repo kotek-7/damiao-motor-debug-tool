@@ -1,4 +1,4 @@
-//! Offline inspection of one legacy CAN register read.
+//! Offline inspection and virtual CAN diagnostics for DAMIAO motors.
 #[cfg(feature = "gui")]
 mod gui;
 #[cfg(any(target_os = "linux", feature = "gui"))]
@@ -7,7 +7,7 @@ use can::{Frame, Id, StandardId};
 use dm_motor::RegisterRead;
 use std::{env, process::ExitCode};
 
-const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool interfaces (Linux)\n       dm-tool simulate-vcan <vcan-interface>\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool set-bandwidth-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <decimal I_BW>\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nIDs, RID and payload bytes are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
+const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool interfaces (Linux)\n       dm-tool simulate-vcan <vcan-interface>\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool set-bandwidth-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <decimal I_BW>\n       dm-tool feedback <RX_ID> <RX_DATA> <ESC_ID:MASTER_ID>...\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nIDs, RID and payload bytes are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
 
 fn digits(s: &str) -> &str {
     s.strip_prefix("0x")
@@ -43,7 +43,62 @@ fn register(esc: &str, master: &str, rid: &str) -> Result<RegisterRead, String> 
     })
 }
 
+fn capture(rx_id: &str, raw: &str) -> Result<Frame, String> {
+    let raw = digits(raw);
+    if raw.len() > 16 || !raw.len().is_multiple_of(2) || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("RX_DATA must contain 0 to 8 whole hex bytes".into());
+    }
+    let data: Vec<_> = (0..raw.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).expect("validated hex byte"))
+        .collect();
+    Frame::classic(id(rx_id)?, &data).map_err(|err| err.to_string())
+}
+
 fn inspect(args: &[String]) -> Result<(), String> {
+    if let [cmd, rx_id, bytes, targets @ ..] = args
+        && cmd == "feedback"
+        && !targets.is_empty()
+    {
+        let frame = capture(rx_id, bytes)?;
+        let motors = targets
+            .iter()
+            .map(|pair| {
+                let (esc, master) = pair.split_once(':').ok_or("expected ESC_ID:MASTER_ID")?;
+                Ok::<_, String>(dm_motor::Motor {
+                    esc: id(esc)?,
+                    master: id(master)?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let f = dm_motor::Feedback::decode(&frame, &motors).map_err(|err| {
+            match err {
+                dm_motor::FeedbackError::UnsupportedFrame => {
+                    "feedback requires an 8-byte standard Classic data frame"
+                }
+                dm_motor::FeedbackError::UnknownTarget => "no matching motor on this channel",
+                dm_motor::FeedbackError::AmbiguousTarget => {
+                    "multiple motors share the master ID and low ESC ID bits"
+                }
+                dm_motor::FeedbackError::PossibleRegisterReply => {
+                    "payload also matches a register reply"
+                }
+            }
+            .to_string()
+        })?;
+        println!(
+            "ESC {:03X} state {:X} position {} velocity {} torque {} (raw) MOS {} °C winding {} °C",
+            f.motor.esc.as_raw(),
+            f.state,
+            f.position,
+            f.velocity,
+            f.torque,
+            f.mos_celsius,
+            f.winding_celsius
+        );
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     match args {
         [cmd, name] if cmd == "simulate-vcan" => {
@@ -129,18 +184,7 @@ fn inspect(args: &[String]) -> Result<(), String> {
         Id::Extended(id) => id.as_raw(),
     };
     let value = if let [rx_id, raw] = rx {
-        let raw = digits(raw);
-        if raw.len() > 16
-            || !raw.len().is_multiple_of(2)
-            || !raw.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err("RX_DATA must contain 0 to 8 whole hex bytes".into());
-        }
-        let data: Vec<_> = (0..raw.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).expect("validated hex byte"))
-            .collect();
-        let frame = Frame::classic(id(rx_id)?, &data).map_err(|err| err.to_string())?;
+        let frame = capture(rx_id, raw)?;
         let value = read
             .reply_value(&frame)
             .ok_or("capture does not match this register read")?;
