@@ -119,6 +119,9 @@ impl Waveform {
         }
     }
 
+    pub fn has_target(&self) -> bool {
+        self.target.is_some()
+    }
     pub fn last_state(&self, m: Motor) -> Option<(Duration, u8)> {
         self.samples
             .iter()
@@ -164,7 +167,7 @@ impl Waveform {
         }
         let m = self.target?;
         let mut command = None;
-        ui.collapsing("Periodic transmission and waveforms", |ui| {
+        ui.vertical(|ui| {
             let identifiable = unique(m, motors);
             if ready && !identifiable {
                 ui.label("Feedback is ambiguous for this master ID and ESC ID nibble.");
@@ -188,11 +191,16 @@ impl Waveform {
                         });
                     });
                 }
-                let l = ui.label("Interval (1–60000 ms)");
-                ui.text_edit_singleline(&mut self.interval)
-                    .labelled_by(l.id);
-                let l = ui.label("Count (0 repeats until stopped)");
-                ui.text_edit_singleline(&mut self.count).labelled_by(l.id);
+                ui.horizontal_wrapped(|ui| {
+                    for (label, field) in [
+                        ("Interval (1–60000 ms)", &mut self.interval),
+                        ("Count (0 repeats until stopped)", &mut self.count),
+                    ] {
+                        let label = ui.label(label);
+                        ui.add(egui::TextEdit::singleline(field).desired_width(58.))
+                            .labelled_by(label.id);
+                    }
+                });
                 let request = if self.velocity {
                     self.speed
                         .parse::<f32>()
@@ -233,12 +241,6 @@ impl Waveform {
                     command = Some(Command::Stream(c));
                 }
             });
-            if ui
-                .add_enabled(active, egui::Button::new("Stop periodic transmission"))
-                .clicked()
-            {
-                command = Some(Command::StopStream);
-            }
             self.plot(ui, m);
         });
         command

@@ -114,6 +114,12 @@ pub(super) struct Analyzer {
     baseline: [u64; 4],
 }
 impl Analyzer {
+    pub fn latest_received(&self) -> Option<&Record> {
+        self.records
+            .iter()
+            .rev()
+            .find(|r| matches!(&r.traffic, Traffic::Received(rx) if rx.origin != Origin::OwnEcho))
+    }
     pub fn push(&mut self, r: Record) {
         if self.records.len() == LIMIT {
             self.records.pop_front();
@@ -212,7 +218,6 @@ impl Analyzer {
         })
     }
     pub fn show(&mut self, ui: &mut egui::Ui, channel: &str, dropped: usize) {
-        ui.heading("CAN traffic");
         ui.label(format!(
             "{} of {} records · {} dropped · {} evicted",
             self.visible.len(),

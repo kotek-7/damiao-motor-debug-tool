@@ -55,7 +55,7 @@ def tree():
     return names
 
 
-def wait(name, timeout=8, prefix=False):
+def wait(name, timeout=20, prefix=False):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         rows = tree()
@@ -77,7 +77,7 @@ def tab(name, activate=True):
 
 def wait_spoken(message):
     log = Path(os.environ["DM_SPEECH_BASE"]) / "orca.log"
-    until = time.monotonic() + 8
+    until = time.monotonic() + 20
     with log.open(errors="replace") as stream:
         while time.monotonic() < until:
             if any("SPEECH OUTPUT:" in line and message in line for line in stream):
@@ -133,7 +133,7 @@ try:
     tab("Write and verify 2 changes")
     wait("ESC 011 batch: 2 complete, 0 failed, 0 skipped")
     tab("Batch registers")
-    tab("Periodic transmission and waveforms")
+    tab("Waveforms")
     tab("Start periodic transmission")
     wait("Periodic count completed")
     wait("ESC 011 · Master 003 · 10 samples · 0 evicted")

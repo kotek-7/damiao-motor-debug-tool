@@ -106,7 +106,7 @@ impl Default for Editor {
 impl Editor {
     pub fn show(&mut self, ui: &mut egui::Ui, running: bool, paused: bool) -> Option<Action> {
         let mut action = None;
-        ui.collapsing("Raw CAN queue", |ui| {
+        ui.vertical(|ui| {
             ui.add_enabled_ui(!running, |ui| {
                 let label = ui.label("Row: std/ext ID classic/rtr/fd/brs length [hex bytes]");
                 ui.text_edit_singleline(&mut self.edit)

@@ -97,6 +97,7 @@ impl Source {
 struct App {
     zoom: f32,
     source: Source,
+    page: Page,
     captured_channel: String,
     devices: Vec<(String, u32, bool, String)>,
     worker: Option<Worker>,
@@ -130,6 +131,7 @@ impl App {
         Self {
             zoom: 1.,
             source,
+            page: Page::Registers,
             captured_channel: String::new(),
             devices: vec![],
             worker: None,
@@ -244,6 +246,7 @@ impl App {
         self.queue_active = false;
         self.queue_paused = false;
         self.busy = false;
+        self.page = Page::Traffic;
         self.status = format!("{message} · current motor state unknown");
         if let Some(motor) = self.selected
             && let Some((time, state)) = self.waveform.last_state(motor)
@@ -369,6 +372,261 @@ fn record_text(record: &Record) -> String {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Page {
+    Registers,
+    Waveforms,
+    Traffic,
+    Queue,
+    Display,
+}
+
+impl App {
+    fn connection_controls(&mut self, ui: &mut egui::Ui) {
+        if self.worker.is_none() {
+            ui.heading("CAN devices");
+            for (name, _, enabled, label) in &self.devices {
+                ui.add_enabled_ui(*enabled, |ui| {
+                    ui.radio_value(&mut self.source, Source::Interface(name.clone()), label);
+                });
+            }
+            ui.radio_value(&mut self.source, Source::Simulation, "Simulator");
+            if ui.button("Refresh devices").clicked() {
+                self.refresh_devices();
+            }
+            if self.source == Source::Simulation {
+                ui.checkbox(&mut self.distinct, "Separate simulated master IDs");
+            }
+        } else {
+            ui.strong(format!("Channel · {}", self.source.channel()));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.worker.is_none()
+                && ui
+                    .add_enabled(self.source.ready(), egui::Button::new("Connect"))
+                    .clicked()
+            {
+                self.connect();
+            }
+            if self.connected
+                && !self.scanned
+                && !self.raw_session
+                && ui
+                    .add_enabled(!self.busy, egui::Button::new("Discover"))
+                    .clicked()
+            {
+                self.submit(Command::Discover, "Scanning IDs 00–7F");
+            }
+            if self.worker.is_some() && ui.button("Disconnect channel").clicked() {
+                self.close("Disconnected by operator".into());
+            }
+        });
+
+        if self.connected
+            && (self.scanned || self.raw_session)
+            && ui
+                .add_enabled(
+                    !self.busy && !self.streaming && !self.queue_active,
+                    egui::Button::new("Reconnect and rescan"),
+                )
+                .clicked()
+        {
+            self.close("Closing session".into());
+            self.connect();
+            self.scan_on_connect = true;
+        }
+        if self.streaming && ui.button("Stop periodic transmission").clicked() {
+            self.submit(Command::StopStream, "Stopping periodic transmission");
+        }
+        if self.batch_active
+            && ui.button("Cancel after current register").clicked()
+            && let Some(w) = &self.worker
+        {
+            w.cancel_batch.store(true, Ordering::Release);
+            self.status = "Cancelling after current register".into();
+        }
+        appearance::status(ui, &self.status);
+    }
+    fn select_target(&mut self, ui: &mut egui::Ui) {
+        let previous = self.selected;
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(!self.busy && !self.streaming, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for c in &self.candidates {
+                        let m = c.motor;
+                        let label = format!(
+                            "ESC {:03X} · Master {:03X}",
+                            m.esc.as_raw(),
+                            m.master.as_raw()
+                        );
+                        if c.conflicting_rate {
+                            ui.label(format!("{label} · conflicting replies"));
+                        } else {
+                            ui.radio_value(&mut self.selected, Some(m), label);
+                        }
+                    }
+                });
+            });
+        });
+        if previous != self.selected {
+            self.batch = Default::default();
+            self.value = None;
+            self.status = "Ready to read".into();
+        }
+    }
+    fn registers(&mut self, ui: &mut egui::Ui) {
+        let previous = self.rid;
+        ui.add_enabled_ui(!self.busy && !self.streaming, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.rid, 14, "Firmware · RID 0x0E");
+                ui.radio_value(&mut self.rid, 36, "Subversion · RID 0x24");
+                ui.radio_value(&mut self.rid, CurrentBandwidth::RID, "I_BW · RID 0x18");
+            });
+            if ui
+                .add_enabled(self.selected.is_some(), egui::Button::new("Read register"))
+                .clicked()
+                && let Some(m) = self.selected
+            {
+                self.submit(Command::Read(m, self.rid), "Waiting for register reply");
+            }
+        });
+        if previous != self.rid {
+            self.value = None;
+            self.status = "Ready to read".into();
+        }
+        if let Some((m, r, v)) = self.value
+            && Some(m) == self.selected
+            && r == self.rid
+        {
+            ui.monospace(format!(
+                "{} · wire bytes {}",
+                dm_motor::register_text(r, v),
+                super::hex(&v)
+            ));
+            if r == CurrentBandwidth::RID {
+                let current = f32::from_le_bytes(v);
+                ui.label(format!("Current I_BW  {current}"));
+                let label = ui.label("New I_BW (100–10000)");
+                ui.text_edit_singleline(&mut self.edit)
+                    .labelled_by(label.id);
+                let edited = self
+                    .edit
+                    .parse::<f32>()
+                    .ok()
+                    .and_then(CurrentBandwidth::new);
+                let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
+                if !unique {
+                    ui.label("Conflicting replies for this ESC ID.");
+                }
+                if edited.is_none() {
+                    ui.label("Enter a finite number from 100 to 10000.");
+                }
+                if ui
+                    .add_enabled(
+                        unique
+                            && CurrentBandwidth::new(current).is_some()
+                            && edited.is_some_and(|v| v.value() != current),
+                        egui::Button::new("Write and verify"),
+                    )
+                    .clicked()
+                    && let Some(value) = edited
+                {
+                    self.submit(
+                        Command::SetBandwidth(m, value),
+                        "Checking write echo and readback",
+                    );
+                }
+            }
+        }
+        if self.connected
+            && self.scanned
+            && let Some(m) = self.selected
+        {
+            let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
+            if let Some(cmd) = self
+                .batch
+                .show(ui, m, unique && !self.busy && !self.streaming)
+            {
+                if let Some(w) = &self.worker {
+                    w.cancel_batch.store(false, Ordering::Release);
+                }
+                self.batch_active = true;
+                self.submit(cmd, "Processing register batch");
+            }
+        }
+    }
+    fn waveforms(&mut self, ui: &mut egui::Ui) {
+        let motors: Vec<_> = self.candidates.iter().map(|c| c.motor).collect();
+        if let Some(command) = self.waveform.show(
+            ui,
+            self.selected,
+            &motors,
+            self.connected && self.scanned && !self.busy,
+            self.streaming,
+        ) {
+            self.submit(command, "Updating transmission");
+        }
+        if let Some(record) = self.history.latest_received() {
+            ui.separator();
+            ui.label("Latest received CAN frame");
+            ui.monospace(record_text(record));
+        }
+    }
+    fn display_options(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!(
+            "DAMIAO Motor Debug Tool {} · MIT",
+            env!("CARGO_PKG_VERSION")
+        ));
+        ui.label("Third-party licenses: THIRD-PARTY.txt in the archive or /usr/share/licenses/dm-tool/THIRD-PARTY.txt");
+        ui.hyperlink_to(
+            "Manual and offline test instructions",
+            "https://github.com/kotek-7/damiao-motor-debug-tool#readme",
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Display zoom");
+            for (name, factor) in [("100%", 1.), ("150%", 1.5), ("200%", 2.)] {
+                if ui.selectable_label(self.zoom == factor, name).clicked() {
+                    self.zoom = factor;
+                    ui.ctx().set_zoom_factor(factor);
+                }
+            }
+        });
+        if ui.button("Save display preferences").clicked() {
+            self.status = match preference_path()
+                .ok_or_else(|| std::io::Error::other("settings directory unavailable"))
+                .and_then(|p| save_display(&p, self.zoom, self.waveform.visible))
+            {
+                Ok(()) => "Display preferences saved".into(),
+                Err(e) => format!("Failed: {e}"),
+            };
+        }
+    }
+    fn traffic(&mut self, ui: &mut egui::Ui) {
+        if !self.archives.is_empty() {
+            egui::ComboBox::from_label("Traffic session")
+                .selected_text(self.archive_view.map_or_else(
+                    || "Current session".to_owned(),
+                    |i| format!("Session {}", i + 1),
+                ))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.archive_view, None, "Current session");
+                    for (i, (name, _, _)) in self.archives.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.archive_view,
+                            Some(i),
+                            format!("Session {} · {name}", i + 1),
+                        );
+                    }
+                });
+        }
+        if let Some(i) = self.archive_view {
+            let (name, records, dropped) = &mut self.archives[i];
+            records.show(ui, name, *dropped);
+        } else {
+            self.history.show(ui, &self.captured_channel, self.dropped);
+        }
+    }
+}
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
@@ -380,246 +638,58 @@ impl eframe::App for App {
             .fill(ui.visuals().panel_fill)
             .inner_margin(12)
             .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                ui.heading("CAN devices");
-                if self.worker.is_none() {
-                    for (name, _, enabled, label) in &self.devices {
-                        ui.add_enabled_ui(*enabled, |ui| {
-                            ui.radio_value(
-                                &mut self.source,
-                                Source::Interface(name.clone()),
-                                label,
-                            );
-                        });
-                    }
-                    ui.radio_value(&mut self.source, Source::Simulation, "Simulator");
-                    if ui.button("Refresh devices").clicked() {
-                        self.refresh_devices();
-                    }
-                    if self.source == Source::Simulation {
-                        ui.checkbox(&mut self.distinct, "Separate simulated master IDs");
-                    }
-                } else {
-                    ui.label(self.source.channel());
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            self.worker.is_none() && self.source.ready(),
-                            egui::Button::new("Connect"),
-                        )
-                        .clicked()
-                    {
-                        self.connect();
-                    }
-                    if ui
-                        .add_enabled(
-                            self.connected && !self.scanned && !self.busy && !self.raw_session,
-                            egui::Button::new("Discover"),
-                        )
-                        .clicked()
-                    {
-                        self.submit(Command::Discover, "Scanning IDs 00–7F");
-                    }
-                    if ui
-                        .add_enabled(
-                            self.worker.is_some(),
-                            egui::Button::new("Disconnect channel"),
-                        )
-                        .clicked()
-                    {
-                        self.close("Disconnected by operator".into());
-                    }
-                });
-                appearance::status(ui, &self.status);
-                ScrollArea::vertical().id_salt("content").show(ui, |ui| {
-                    if self.connected && !self.scanned && !self.busy {
-                        if self.raw_session {
-                            ui.label("Reconnect before discovering motors after raw transmission.");
-                        } else {
-                            ui.label("Discover motors to select a target.");
-                        }
-                        if let Some(action) =
-                            self.queue.show(ui, self.queue_active, self.queue_paused)
-                        {
-                            self.submit(Command::Queue(action), "Updating queue");
-                        }
-                    }
-                    if self.scanned && self.connected && !self.busy && !self.streaming
-                        && ui.button("Reconnect and rescan").clicked() {
-                        self.close("Closing session".into());
-                        self.connect();
-                        self.scan_on_connect = true;
-                    }
+                ScrollArea::vertical().id_salt("workspace").show(ui, |ui| {
+                    self.connection_controls(ui);
                     if self.scanned && self.connected {
-                        ui.separator();
-                        ui.heading("Registers");
-                        let previous = (self.selected, self.rid);
-                        ui.add_enabled_ui(!self.busy && !self.streaming, |ui| {
-                            for c in &self.candidates {
-                                let m = c.motor;
-                                let label = format!(
-                                    "ESC {:03X} · Master {:03X}",
-                                    m.esc.as_raw(),
-                                    m.master.as_raw()
-                                );
-                                if c.conflicting_rate {
-                                    ui.label(format!("{label} · conflicting replies"));
-                                } else {
-                                    ui.radio_value(&mut self.selected, Some(m), label);
-                                }
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.radio_value(&mut self.rid, 14, "Firmware · RID 0x0E");
-                                ui.radio_value(&mut self.rid, 36, "Subversion · RID 0x24");
-                                ui.radio_value(
-                                    &mut self.rid,
-                                    CurrentBandwidth::RID,
-                                    "I_BW · RID 0x18",
-                                );
-                            });
-                            if ui
-                                .add_enabled(
-                                    self.selected.is_some(),
-                                    egui::Button::new("Read register"),
-                                )
-                                .clicked()
-                                && let Some(m) = self.selected
-                            {
-                                self.submit(
-                                    Command::Read(m, self.rid),
-                                    "Waiting for register reply",
-                                );
-                            }
-                        });
-                        if previous.0 != self.selected {
-                            self.batch = Default::default();
-                        }
-                        if previous != (self.selected, self.rid) {
-                            self.value = None;
-                            self.status = "Ready to read".into();
-                        }
-                        if let Some((m, r, v)) = self.value
-                            && Some(m) == self.selected
-                            && r == self.rid
-                        {
-                            ui.monospace(format!("{} · wire bytes {}", dm_motor::register_text(r, v), super::hex(&v)));
-                            if r == CurrentBandwidth::RID {
-                                let current = f32::from_le_bytes(v);
-                                ui.label(format!("Current I_BW  {current}"));
-                                let label = ui.label("New I_BW (100–10000)");
-                                ui.text_edit_singleline(&mut self.edit)
-                                    .labelled_by(label.id);
-                                let edited = self
-                                    .edit
-                                    .parse::<f32>()
-                                    .ok()
-                                    .and_then(CurrentBandwidth::new);
-                                let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
-                                if !unique {
-                                    ui.label("Conflicting replies for this ESC ID.");
-                                }
-                                if edited.is_none() {
-                                    ui.label("Enter a finite number from 100 to 10000.");
-                                }
-                                if ui
-                                    .add_enabled(
-                                        unique
-                                            && CurrentBandwidth::new(current).is_some()
-                                            && edited.is_some_and(|v| v.value() != current),
-                                        egui::Button::new("Write and verify"),
-                                    )
-                                    .clicked()
-                                    && let Some(value) = edited
-                                {
-                                    self.submit(
-                                        Command::SetBandwidth(m, value),
-                                        "Checking write echo and readback",
-                                    );
-                                }
-                            }
-                        }
+                        self.select_target(ui);
                     }
                     ui.separator();
-                    if self.connected
-                        && self.scanned
-                        && let Some(m) = self.selected
-                    {
-                        let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
-                        if let Some(cmd) =
-                            self.batch
-                                .show(ui, m, unique && !self.busy && !self.streaming)
-                        {
-                            if let Some(w) = &self.worker {
-                                w.cancel_batch.store(false, Ordering::Release);
-                            }
-                            self.batch_active = true;
-                            self.submit(cmd, "Processing register batch");
-                        }
-                        if self.batch_active
-                            && ui.button("Cancel after current register").clicked()
-                            && let Some(w) = &self.worker
-                        {
-                            w.cancel_batch.store(true, Ordering::Release);
-                            self.status = "Cancelling after current register".into();
-                        }
-                    }
-                    let motors: Vec<_> = self.candidates.iter().map(|c| c.motor).collect();
-                    if let Some(command) = self.waveform.show(
-                        ui,
-                        self.selected,
-                        &motors,
-                        self.connected && self.scanned && !self.busy,
-                        self.streaming,
-                    ) {
-                        self.submit(command, "Updating transmission");
-                    }
-                    ui.collapsing("Display and about", |ui| {
-                        ui.label(format!(
-                            "DAMIAO Motor Debug Tool {} · MIT",
-                            env!("CARGO_PKG_VERSION")
-                        ));
-                        ui.label("Third-party licenses: THIRD-PARTY.txt in the archive or /usr/share/doc/dm-tool/THIRD-PARTY.txt");
-                        ui.hyperlink_to(
-                            "Manual and offline test instructions",
-                            "https://github.com/kotek-7/damiao-motor-debug-tool#readme",
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Display zoom");
-                            for (name, factor) in [("100%", 1.), ("150%", 1.5), ("200%", 2.)] {
-                                if ui.selectable_label(self.zoom == factor, name).clicked() {
-                                    self.zoom = factor;
-                                    ui.ctx().set_zoom_factor(factor);
-                                }
-                            }
-                        });
-                        if ui.button("Save display preferences").clicked() {
-                            self.status = match preference_path()
-                                .ok_or_else(|| {
-                                    std::io::Error::other("settings directory unavailable")
-                                })
-                                .and_then(|p| save_display(&p, self.zoom, self.waveform.visible))
+                    ui.horizontal_wrapped(|ui| {
+                        for (page, label, available) in [
+                            (
+                                Page::Registers,
+                                "Registers",
+                                self.connected && self.selected.is_some(),
+                            ),
+                            (
+                                Page::Waveforms,
+                                "Waveforms",
+                                self.waveform.has_target() || self.selected.is_some(),
+                            ),
+                            (
+                                Page::Traffic,
+                                "CAN traffic",
+                                !self.captured_channel.is_empty(),
+                            ),
+                            (
+                                Page::Queue,
+                                "Raw CAN queue",
+                                self.connected && !self.scanned,
+                            ),
+                            (Page::Display, "Display", true),
+                        ] {
+                            if available && ui.selectable_label(self.page == page, label).clicked()
                             {
-                                Ok(()) => "Display preferences saved".into(),
-                                Err(e) => format!("Failed: {e}"),
-                            };
+                                self.page = page;
+                            }
                         }
                     });
-                    if !self.archives.is_empty() {
-                        egui::ComboBox::from_label("Traffic session")
-                            .selected_text(self.archive_view.map_or_else(|| "Current session".to_owned(), |i| format!("Session {}", i + 1)))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.archive_view, None, "Current session");
-                                for (i, (name, _, _)) in self.archives.iter().enumerate() {
-                                    ui.selectable_value(&mut self.archive_view, Some(i), format!("Session {} · {name}", i + 1));
-                                }
-                            });
-                    }
-                    if let Some(i) = self.archive_view {
-                        let (name, records, dropped) = &mut self.archives[i];
-                        records.show(ui, name, *dropped);
-                    } else {
-                        self.history.show(ui, &self.captured_channel, self.dropped);
+                    ui.separator();
+                    match self.page {
+                        Page::Registers if self.connected && self.selected.is_some() => {
+                            self.registers(ui)
+                        }
+                        Page::Waveforms => self.waveforms(ui),
+                        Page::Traffic => self.traffic(ui),
+                        Page::Display => self.display_options(ui),
+                        Page::Queue if self.connected && !self.scanned => {
+                            if let Some(action) =
+                                self.queue.show(ui, self.queue_active, self.queue_paused)
+                            {
+                                self.submit(Command::Queue(action), "Updating queue");
+                            }
+                        }
+                        _ => {}
                     }
                 });
             });
@@ -670,4 +740,71 @@ fn normal_launch_waits_for_an_interface_and_simulation_is_opt_in() {
     app.connect();
     assert!(app.worker.is_none());
     assert!(matches!(Source::from_arg(Some("vcanA".into())),Source::Interface(n) if n=="vcanA"));
+}
+
+#[cfg(test)]
+#[test]
+fn reconnect_keeps_received_frames_and_never_restores_transmission() {
+    let mut app = App::new(Source::Simulation);
+    app.connect();
+    app.scan_on_connect = true;
+    let wait_scan = |app: &mut App| {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !app.scanned && std::time::Instant::now() < end {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.candidates.len(), 2);
+    };
+    wait_scan(&mut app);
+    app.close("Disconnected by operator".into());
+    assert!(app.status.contains("motor state unknown"));
+    assert!(app.history.latest_received().is_some());
+    app.connect();
+    assert!(!app.streaming && !app.raw_session && !app.queue_active);
+    assert_eq!(app.archives.len(), 1);
+    assert!(app.archives[0].1.latest_received().is_some());
+    assert!(app.history.latest_received().is_none());
+    app.scan_on_connect = true;
+    wait_scan(&mut app);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires a dedicated empty vcan and dm-tool on PATH in the guest"]
+fn empty_vcan_recovers_with_a_new_peer() {
+    use std::process::{Command as Process, Stdio};
+    let name = std::env::var("DM_VCAN_B").unwrap();
+    let mut app = App::new(Source::Interface(name.clone()));
+    let scan = |app: &mut App| {
+        app.connect();
+        app.scan_on_connect = true;
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !app.scanned && std::time::Instant::now() < end {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.scanned);
+    };
+    scan(&mut app);
+    assert!(app.candidates.is_empty());
+    assert!(app.status.contains("No replies"));
+    app.close("Reconnecting".into());
+    let mut peer = Process::new("dm-tool")
+        .args(["simulate-vcan", &name, "--distinct-masters"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(peer.stdout.take().unwrap()),
+        &mut ready,
+    )
+    .unwrap();
+    scan(&mut app);
+    let found = app.candidates.len();
+    peer.kill().unwrap();
+    peer.wait().unwrap();
+    assert_eq!(found, 2);
+    assert_eq!(app.archives.len(), 1);
 }
