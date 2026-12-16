@@ -45,6 +45,53 @@ pub fn frame(width: &str, id: &str, kind: &str, length: &str, hex: &str) -> Resu
     .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
+pub fn queue(text: &str) -> Result<Vec<Frame>, String> {
+    let mut frames = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let row = match fields.as_slice() {
+            [] => continue,
+            [width, id, kind, len] => frame(width, id, kind, len, ""),
+            [width, id, kind, len, data] => frame(width, id, kind, len, data),
+            _ => Err("expected width ID format length [payload]".into()),
+        };
+        frames.push(row.map_err(|e| format!("line {}: {e}", i + 1))?);
+    }
+    if frames.is_empty() {
+        return Err("queue is empty".into());
+    }
+    Ok(frames)
+}
+
+#[cfg(target_os = "linux")]
+pub fn send_queue(name: &str, path: &str, count: &str, interval: &str) -> Result<(), String> {
+    use can::Channel;
+    use std::time::{Duration, Instant};
+    let frames = queue(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+    let count = count
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or("repeat count must be positive")?;
+    let interval = interval
+        .parse::<u64>()
+        .ok()
+        .filter(|n| (1..=60000).contains(n))
+        .ok_or("interval must be 1–60000 ms")?;
+    let mut bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
+    for pass in 0..count {
+        for (index, frame) in frames.iter().enumerate() {
+            if pass != 0 || index != 0 {
+                std::thread::sleep(Duration::from_millis(interval));
+            }
+            bus.send(frame, Instant::now() + Duration::from_millis(200))
+                .map_err(|e| format!("pass {} row {}: {e}", pass + 1, index + 1))?;
+            println!("pass {} row {} submitted", pass + 1, index + 1);
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

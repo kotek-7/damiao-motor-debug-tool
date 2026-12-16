@@ -129,3 +129,40 @@ fn raw_cli_submits_one_padded_frame() {
         assert!(monitor.try_receive().unwrap().is_none());
     }
 }
+
+#[test]
+#[ignore = "requires a dedicated UP vcan link"]
+fn queue_validates_before_send_and_preserves_order() {
+    use can::{Channel, Connection};
+    use std::time::{Duration, Instant};
+    let a = env::var("DM_VCAN_A").unwrap();
+    let mut monitor = Connection::open_virtual(&a).unwrap();
+    let path = env::temp_dir().join(format!("dm-queue-{}.txt", std::process::id()));
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_dm-tool"))
+            .args(["queue-vcan", &a, path.to_str().unwrap(), "2", "1"])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(&path, "std 42 classic 1 FF\nstd 800 classic 1 00").unwrap();
+    assert!(!run().status.success());
+    assert!(monitor.try_receive().unwrap().is_none());
+    std::fs::write(
+        &path,
+        "std 42 classic 1 11\nstd 42 classic 1 22\nstd 42 classic 1 33",
+    )
+    .unwrap();
+    assert!(run().status.success());
+    for n in [17, 34, 51, 17, 34, 51] {
+        assert_eq!(
+            monitor
+                .receive(Instant::now() + Duration::from_millis(100))
+                .unwrap()
+                .frame
+                .data(),
+            [n]
+        );
+    }
+    assert!(monitor.try_receive().unwrap().is_none());
+    std::fs::remove_file(path).unwrap();
+}
