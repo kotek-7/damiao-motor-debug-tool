@@ -10,7 +10,7 @@ use std::{
 
 const LIMIT: usize = 100_000;
 const COLUMNS: [&str; 11] = [
-    "time_ns",
+    "worker_elapsed_ns",
     "channel",
     "direction",
     "id_hex",

@@ -14,6 +14,7 @@ use std::{
 
 #[derive(Clone, Copy)]
 struct Sample {
+    sequence: usize,
     time: Duration,
     f: Feedback,
     physical: Option<[f64; 3]>,
@@ -65,6 +66,7 @@ pub(super) struct Waveform {
     pub(super) visible: usize,
     series: [bool; 5],
     cursor: usize,
+    selected_sample: Option<usize>,
     follow: bool,
     interval: String,
     count: String,
@@ -84,6 +86,7 @@ impl Default for Waveform {
             visible: 100,
             series: [true, false, false, false, false],
             cursor: 0,
+            selected_sample: None,
             follow: true,
             interval: "100".into(),
             count: "10".into(),
@@ -116,6 +119,13 @@ impl Waveform {
         }
     }
 
+    pub fn last_state(&self, m: Motor) -> Option<(Duration, u8)> {
+        self.samples
+            .iter()
+            .rev()
+            .find(|s| s.f.motor == m)
+            .map(|s| (s.time, s.f.state))
+    }
     pub fn observe(&mut self, record: &Record, motors: &[Motor]) {
         let Traffic::Received(rx) = &record.traffic else {
             return;
@@ -129,6 +139,7 @@ impl Waveform {
                 self.evicted += 1;
             }
             self.samples.push_back(Sample {
+                sequence: self.evicted + self.samples.len(),
                 time: record.elapsed,
                 physical: self.limits.get(&f.motor).map(|limits| physical(f, *limits)),
                 f,
@@ -261,13 +272,26 @@ impl Waveform {
                 ui.radio_value(&mut self.visible, n, n.to_string());
             }
         });
+        if !self.follow
+            && let Some(sequence) = self.selected_sample
+        {
+            if let Ok(i) = data.binary_search_by_key(&sequence, |s| s.sequence) {
+                self.cursor = i;
+            } else {
+                ui.label("Selected sample no longer retained");
+                if ui.button("Follow latest retained sample").clicked() {
+                    self.follow = true;
+                }
+                return;
+            }
+        }
         let range = &data[data.len().saturating_sub(self.visible)..];
         let plot = Plot::new(("feedback", m.esc.as_raw(), m.master.as_raw(), self.visible))
             .height(180.)
             .allow_drag(false)
             .sense(egui::Sense::click_and_drag())
             .legend(Legend::default())
-            .x_axis_label("Time (s)")
+            .x_axis_label("Worker observation time (s)")
             .show(ui, |plot| {
                 if let Some(t) = self.anchor {
                     plot.vline(egui_plot::VLine::new("Range start", t.as_secs_f64()));
@@ -337,6 +361,13 @@ impl Waveform {
             ui.checkbox(&mut self.follow, "Follow latest");
         });
         let s = data[self.cursor];
+        self.selected_sample = Some(s.sequence);
+        if let Some(previous) = self.cursor.checked_sub(1) {
+            ui.label(format!(
+                "Worker observation interval: {:.3} ms",
+                (s.time - data[previous].time).as_secs_f64() * 1000.
+            ));
+        }
         ui.label(format!(
             "Sample {} · {:.6} s · state {:X}",
             self.cursor + 1,
@@ -410,9 +441,9 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
         let mut file = BufWriter::new(out);
         writeln!(
             file,
-            "time_ns,esc_id,master_id,state,position_raw,velocity_raw,torque_raw,mos_c,winding_c,position_rad,velocity_rad_s,torque_nm"
+            "worker_elapsed_ns,esc_id,master_id,state,position_raw,velocity_raw,torque_raw,mos_c,winding_c,position_rad,velocity_rad_s,torque_nm,observation_interval_ns"
         )?;
-        for s in data {
+        for (i, s) in data.iter().enumerate() {
             let f = s.f;
             let [p, v, t] = s
                 .physical
@@ -420,7 +451,7 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
                 .unwrap_or_default();
             writeln!(
                 file,
-                "{},{},{},{},{},{},{},{},{},{p},{v},{t}",
+                "{},{},{},{},{},{},{},{},{},{p},{v},{t},{}",
                 s.time.as_nanos(),
                 f.motor.esc.as_raw(),
                 f.motor.master.as_raw(),
@@ -429,7 +460,10 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
                 f.velocity,
                 f.torque,
                 f.mos_celsius,
-                f.winding_celsius
+                f.winding_celsius,
+                i.checked_sub(1)
+                    .map(|prev| (s.time - data[prev].time).as_nanos().to_string())
+                    .unwrap_or_default()
             )?;
         }
         file.flush()
@@ -467,11 +501,13 @@ mod tests {
         w.register_limits(motor, &rows);
         assert!(w.limits.is_empty());
         let a = Sample {
+            sequence: 0,
             time: Duration::ZERO,
             f,
             physical: None,
         };
         let b = Sample {
+            sequence: 1,
             time: Duration::from_secs(2),
             f: Feedback { position: 20, ..f },
             physical: Some(p),
@@ -482,6 +518,20 @@ mod tests {
         assert_eq!(slope(a, a, 0), None);
         assert_eq!(slope(b, a, 0), None);
         assert_eq!(slope(a, b, 0), Some(10.));
+        let packet = Record {
+            elapsed: Duration::ZERO,
+            traffic: Traffic::Received(can::Reception {
+                origin: Origin::Bus,
+                frame: can::Frame::classic(id, &[1, 0, 0, 0, 0, 0, 30, 31]).unwrap(),
+            }),
+        };
+        for _ in 0..4097 {
+            w.observe(&packet, &[motor]);
+        }
+        assert_eq!(w.samples.len(), 4096);
+        let retained = w.samples.make_contiguous();
+        assert_eq!(retained.binary_search_by_key(&42, |s| s.sequence), Ok(41));
+        assert!(retained.binary_search_by_key(&0, |s| s.sequence).is_err());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wave.csv");
         export(&path, &[a, b]).unwrap();

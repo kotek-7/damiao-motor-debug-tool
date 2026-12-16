@@ -58,6 +58,9 @@ pub fn register_name(rid: u8) -> Option<&'static str> {
 }
 pub fn register_text(rid: u8, raw: [u8; 4]) -> String {
     match rid {
+        14 if raw.iter().all(u8::is_ascii_graphic) => {
+            format!("{} (ASCII)", String::from_utf8_lossy(&raw))
+        }
         7..=10 | 13..=16 | 35 | 36 => u32::from_le_bytes(raw).to_string(),
         _ => f32::from_le_bytes(raw).to_string(),
     }

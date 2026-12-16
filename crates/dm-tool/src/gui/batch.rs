@@ -4,6 +4,7 @@ use eframe::egui;
 #[derive(Default)]
 pub(super) struct BatchPanel {
     rows: Vec<BatchRow>,
+    failures_only: bool,
     edits: [String; 5],
     baseline: [Option<[u8; 4]>; 5],
 }
@@ -32,6 +33,7 @@ impl BatchPanel {
             }
         }
         let skipped = rows.len() - ok - failed;
+        self.failures_only = failed > 0;
         self.rows = rows;
         format!(
             "ESC {:03X} batch: {ok} complete, {failed} failed, {skipped} skipped",
@@ -42,6 +44,29 @@ impl BatchPanel {
     pub fn show(&mut self, ui: &mut egui::Ui, m: Motor, enabled: bool) -> Option<Command> {
         let mut command = None;
         ui.collapsing("Batch registers", |ui| {
+            if self
+                .rows
+                .iter()
+                .any(|r| matches!(r.result, RowResult::Failed(_) | RowResult::InvalidFloat(_)))
+            {
+                ui.checkbox(&mut self.failures_only, "Show failed registers only");
+            }
+            if self.failures_only {
+                for row in &self.rows {
+                    let detail = match &row.result {
+                        RowResult::Failed(reason) => reason.clone(),
+                        RowResult::InvalidFloat(raw) => {
+                            format!("Non-finite: {}", super::super::hex(raw))
+                        }
+                        _ => continue,
+                    };
+                    ui.label(format!(
+                        "RID 0x{:02X} {} · {detail}",
+                        row.rid,
+                        register_name(row.rid).unwrap()
+                    ));
+                }
+            }
             ui.add_enabled_ui(enabled, |ui| {
                 if ui.button("Read 39 registers").clicked() {
                     command = Some(Command::ReadBatch(m));
@@ -84,6 +109,9 @@ impl BatchPanel {
                     command = Some(Command::WriteBatch(m, changes));
                 }
             });
+            if self.failures_only {
+                return;
+            }
             for row in &self.rows {
                 let value = match &row.result {
                     RowResult::Read(raw) => format!(
@@ -103,7 +131,7 @@ impl BatchPanel {
                     RowResult::Skipped => "Skipped".into(),
                 };
                 ui.label(format!(
-                    "{:02X} {}  {value}",
+                    "RID 0x{:02X} {}  {value}",
                     row.rid,
                     register_name(row.rid).unwrap()
                 ));

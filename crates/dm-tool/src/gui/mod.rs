@@ -112,12 +112,15 @@ struct App {
     queue_paused: bool,
     raw_session: bool,
     batch_active: bool,
+    scan_on_connect: bool,
     scanned: bool,
     candidates: Vec<Candidate>,
     selected: Option<Motor>,
     rid: u8,
     edit: String,
     value: Option<(Motor, u8, [u8; 4])>,
+    archives: Vec<(String, analyzer::Analyzer, usize)>,
+    archive_view: Option<usize>,
     history: analyzer::Analyzer,
     dropped: usize,
 }
@@ -142,12 +145,15 @@ impl App {
             queue_paused: false,
             raw_session: false,
             batch_active: false,
+            scan_on_connect: false,
             scanned: false,
             candidates: vec![],
             selected: None,
             rid: 14,
             edit: String::new(),
             value: None,
+            archives: Vec::new(),
+            archive_view: None,
             history: Default::default(),
             dropped: 0,
         }
@@ -198,7 +204,16 @@ impl App {
         let display = (self.zoom, self.waveform.visible);
         let distinct = self.distinct;
         let devices = std::mem::take(&mut self.devices);
+        let mut archives = std::mem::take(&mut self.archives);
+        if !self.captured_channel.is_empty() {
+            archives.push((
+                std::mem::take(&mut self.captured_channel),
+                std::mem::take(&mut self.history),
+                self.dropped,
+            ));
+        }
         *self = Self::new(self.source.clone());
+        self.archives = archives;
         self.devices = devices;
         (self.zoom, self.waveform.visible) = display;
         self.distinct = distinct;
@@ -229,7 +244,16 @@ impl App {
         self.queue_active = false;
         self.queue_paused = false;
         self.busy = false;
-        self.status = message;
+        self.status = format!("{message} · current motor state unknown");
+        if let Some(motor) = self.selected
+            && let Some((time, state)) = self.waveform.last_state(motor)
+        {
+            self.status.push_str(&format!(
+                " · last observed ESC {:03X} state {state:X} at {:.3} s",
+                motor.esc.as_raw(),
+                time.as_secs_f64()
+            ));
+        }
         self.value = None;
         self.batch_active = false;
         self.streaming = false;
@@ -247,6 +271,7 @@ impl App {
             self.history.push(record);
         }
         let mut closed = None;
+        let mut scan = false;
         while let Ok(result) = worker.results.try_recv() {
             self.busy = false;
             match result {
@@ -263,9 +288,14 @@ impl App {
                 ResultEvent::Connected => {
                     self.connected = true;
                     self.status = "Connected".into();
+                    scan = std::mem::take(&mut self.scan_on_connect);
                 }
                 ResultEvent::Found(c) => {
-                    self.status = format!("Discovery complete: {} candidates", c.len());
+                    self.status = if c.is_empty() {
+                        "No replies. Check the peer on this vcan interface, then rescan.".into()
+                    } else {
+                        format!("Discovery complete: {} candidates", c.len())
+                    };
                     self.selected = c.iter().find(|c| !c.conflicting_rate).map(|c| c.motor);
                     self.candidates = c;
                     self.scanned = true;
@@ -299,6 +329,8 @@ impl App {
         }
         if let Some(reason) = closed {
             self.close(format!("Disconnected: {reason}"));
+        } else if scan {
+            self.submit(Command::Discover, "Rescanning IDs 00–7F");
         }
     }
     fn submit(&mut self, command: Command, status: &str) {
@@ -392,7 +424,7 @@ impl eframe::App for App {
                     if ui
                         .add_enabled(
                             self.worker.is_some(),
-                            egui::Button::new("Stop and disconnect"),
+                            egui::Button::new("Disconnect channel"),
                         )
                         .clicked()
                     {
@@ -413,6 +445,12 @@ impl eframe::App for App {
                             self.submit(Command::Queue(action), "Updating queue");
                         }
                     }
+                    if self.scanned && self.connected && !self.busy && !self.streaming
+                        && ui.button("Reconnect and rescan").clicked() {
+                        self.close("Closing session".into());
+                        self.connect();
+                        self.scan_on_connect = true;
+                    }
                     if self.scanned && self.connected {
                         ui.separator();
                         ui.heading("Registers");
@@ -432,12 +470,12 @@ impl eframe::App for App {
                                 }
                             }
                             ui.horizontal_wrapped(|ui| {
-                                ui.radio_value(&mut self.rid, 14, "Firmware · RID 0E");
-                                ui.radio_value(&mut self.rid, 36, "Subversion · RID 24");
+                                ui.radio_value(&mut self.rid, 14, "Firmware · RID 0x0E");
+                                ui.radio_value(&mut self.rid, 36, "Subversion · RID 0x24");
                                 ui.radio_value(
                                     &mut self.rid,
                                     CurrentBandwidth::RID,
-                                    "I_BW · RID 18",
+                                    "I_BW · RID 0x18",
                                 );
                             });
                             if ui
@@ -465,7 +503,7 @@ impl eframe::App for App {
                             && Some(m) == self.selected
                             && r == self.rid
                         {
-                            ui.monospace(format!("Value (wire order)  {}", super::hex(&v)));
+                            ui.monospace(format!("{} · wire bytes {}", dm_motor::register_text(r, v), super::hex(&v)));
                             if r == CurrentBandwidth::RID {
                                 let current = f32::from_le_bytes(v);
                                 ui.label(format!("Current I_BW  {current}"));
@@ -477,12 +515,7 @@ impl eframe::App for App {
                                     .parse::<f32>()
                                     .ok()
                                     .and_then(CurrentBandwidth::new);
-                                let unique = self
-                                    .candidates
-                                    .iter()
-                                    .filter(|c| c.motor.esc == m.esc)
-                                    .count()
-                                    == 1;
+                                let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
                                 if !unique {
                                     ui.label("Conflicting replies for this ESC ID.");
                                 }
@@ -512,12 +545,7 @@ impl eframe::App for App {
                         && self.scanned
                         && let Some(m) = self.selected
                     {
-                        let unique = self
-                            .candidates
-                            .iter()
-                            .filter(|c| c.motor.esc == m.esc)
-                            .count()
-                            == 1;
+                        let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
                         if let Some(cmd) =
                             self.batch
                                 .show(ui, m, unique && !self.busy && !self.streaming)
@@ -551,6 +579,7 @@ impl eframe::App for App {
                             "DAMIAO Motor Debug Tool {} · MIT",
                             env!("CARGO_PKG_VERSION")
                         ));
+                        ui.label("Third-party licenses: THIRD-PARTY.txt in the archive or /usr/share/doc/dm-tool/THIRD-PARTY.txt");
                         ui.hyperlink_to(
                             "Manual and offline test instructions",
                             "https://github.com/kotek-7/damiao-motor-debug-tool#readme",
@@ -576,7 +605,22 @@ impl eframe::App for App {
                             };
                         }
                     });
-                    self.history.show(ui, &self.captured_channel, self.dropped);
+                    if !self.archives.is_empty() {
+                        egui::ComboBox::from_label("Traffic session")
+                            .selected_text(self.archive_view.map_or_else(|| "Current session".to_owned(), |i| format!("Session {}", i + 1)))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.archive_view, None, "Current session");
+                                for (i, (name, _, _)) in self.archives.iter().enumerate() {
+                                    ui.selectable_value(&mut self.archive_view, Some(i), format!("Session {} · {name}", i + 1));
+                                }
+                            });
+                    }
+                    if let Some(i) = self.archive_view {
+                        let (name, records, dropped) = &mut self.archives[i];
+                        records.show(ui, name, *dropped);
+                    } else {
+                        self.history.show(ui, &self.captured_channel, self.dropped);
+                    }
                 });
             });
     }

@@ -58,7 +58,11 @@ impl Discovery {
     /// The write address is the ESC ID alone. Two master IDs for one ESC ID
     /// are two candidates for the same write even if their replies differ.
     pub fn is_unique_target(&self, motor: Motor) -> bool {
-        let mut matches = self.candidates.iter().filter(|c| c.motor.esc == motor.esc);
+        Self::unique_in(&self.candidates, motor)
+    }
+
+    pub fn unique_in(candidates: &[Candidate], motor: Motor) -> bool {
+        let mut matches = candidates.iter().filter(|c| c.motor.esc == motor.esc);
         matches
             .next()
             .is_some_and(|c| c.motor == motor && !c.conflicting_rate)

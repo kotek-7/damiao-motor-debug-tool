@@ -123,7 +123,7 @@ impl Periodic {
         if feedback.state > 1 {
             return Err(reject("fault state observed; periodic requests stopped"));
         }
-        self.next = Instant::now() + self.settings.interval;
+        self.next = next_slot(self.next, Instant::now(), self.settings.interval);
         if let Some(remaining) = &mut self.settings.count {
             *remaining -= 1;
             return Ok((feedback, *remaining == 0));
@@ -132,11 +132,27 @@ impl Periodic {
     }
 }
 
+fn next_slot(previous: Instant, now: Instant, interval: Duration) -> Instant {
+    let remainder = (now - previous).as_nanos() % interval.as_nanos();
+    now + interval - Duration::from_nanos(remainder as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::simulator::Simulator;
     use can::{Frame, Origin, Reception, StandardId};
+    #[test]
+    fn delayed_reply_skips_expired_slots_without_drifting() {
+        let start = Instant::now();
+        let interval = Duration::from_millis(10);
+        for (delay, next) in [(0, 10), (4, 10), (10, 20), (23, 30)] {
+            assert_eq!(
+                next_slot(start, start + Duration::from_millis(delay), interval),
+                start + Duration::from_millis(next)
+            );
+        }
+    }
     fn motor(esc: u16, master: u16) -> Motor {
         Motor {
             esc: StandardId::new(esc).unwrap(),

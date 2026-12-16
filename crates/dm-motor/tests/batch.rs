@@ -111,3 +111,9 @@ fn rejects_read_only_invalid_and_duplicate_edits_before_send() {
             .is_err()
     );
 }
+
+#[test]
+fn firmware_version_keeps_wire_bytes_and_only_decodes_printable_versions() {
+    assert_eq!(dm_motor::register_text(14, *b"6616"), "6616 (ASCII)");
+    assert_eq!(dm_motor::register_text(14, [0xff, 0, 0, 0]), "255");
+}

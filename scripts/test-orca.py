@@ -55,11 +55,11 @@ def tree():
     return names
 
 
-def wait(name, timeout=8):
+def wait(name, timeout=8, prefix=False):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         rows = tree()
-        if any(n == name for _, n, _, _ in rows):
+        if any(n.startswith(name) if prefix else n == name for _, n, _, _ in rows):
             return
         time.sleep(0.1)
     raise AssertionError(("no label", name, [(r, n) for r, n, _, _ in rows][:50]))
@@ -108,8 +108,8 @@ try:
     wait("Queue completed")
     tab("Queue completed", activate=False)
     wait_spoken("Queue completed")
-    tab("Stop and disconnect")
-    wait("Disconnected by operator")
+    tab("Disconnect channel")
+    wait("Disconnected by operator", prefix=True)
     tab("Separate simulated master IDs")
     tab("Connect")
     wait("Connected")
@@ -147,8 +147,8 @@ try:
     wait("ESC 011 disabled feedback observed")
     tab("Previous sample")
     tab("Next sample")
-    tab("Stop and disconnect")
-    wait("Disconnected by operator")
+    tab("Disconnect channel")
+    wait("Disconnected by operator", prefix=True)
     time.sleep(1.4)
     print(
         "keyboard bulk edits + periodic velocity + waveform inspection + explicit disable passed",
