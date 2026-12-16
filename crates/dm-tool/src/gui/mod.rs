@@ -450,6 +450,14 @@ impl App {
             self.status = "Cancelling after current register".into();
         }
         appearance::status(ui, &self.status);
+        if self.connected
+            && self.status.contains(" batch:")
+            && self.batch.has_failures()
+            && ui.button("Inspect failed registers").clicked()
+        {
+            self.page = Page::Registers;
+            self.batch.inspect_failures();
+        }
     }
     fn select_target(&mut self, ui: &mut egui::Ui) {
         let previous = self.selected;

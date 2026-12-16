@@ -119,6 +119,8 @@ try:
     tab("Batch registers")
     tab("Read 39 registers")
     wait("ESC 011 batch: 37 complete, 2 failed, 0 skipped")
+    tab("Inspect failed registers")
+    wait("RID 0x27 KP_MAX", prefix=True)
 
     def edit(label, value):
         tab(label, False)
