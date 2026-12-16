@@ -24,6 +24,9 @@ pub struct Interface {
     pub fd: bool,
     pub brs: bool,
     pub virtual_can: bool,
+    pub kind: Option<String>,
+    pub bitrate: Option<u64>,
+    pub data_bitrate: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -45,13 +48,15 @@ fn parse_links(json: &[u8]) -> io::Result<Vec<Interface>> {
         .map(|link| {
             let virtual_can = link.linkinfo["info_kind"] == "vcan";
             let info = &link.linkinfo["info_data"];
+            let bitrate = |group: &str| info[group]["bitrate"].as_u64().filter(|v| *v > 0);
+            let data_bitrate = bitrate("data_bittiming");
             let fd = link.mtu == 72;
             let brs = fd
                 && (virtual_can
                     || (info["ctrlmode"]
                         .as_array()
                         .is_some_and(|modes| modes.iter().any(|mode| mode == "FD"))
-                        && info["data_bittiming"]["bitrate"].as_u64().unwrap_or(0) > 0));
+                        && data_bitrate.is_some()));
             Interface {
                 index: link.ifindex,
                 name: link.ifname,
@@ -59,6 +64,9 @@ fn parse_links(json: &[u8]) -> io::Result<Vec<Interface>> {
                 fd,
                 brs,
                 virtual_can,
+                kind: link.linkinfo["info_kind"].as_str().map(str::to_owned),
+                bitrate: bitrate("bittiming"),
+                data_bitrate,
             }
         })
         .collect())
@@ -296,12 +304,16 @@ mod tests {
         {"ifindex":1,"ifname":"vcan-fake","flags":["UP"],"mtu":72,"link_type":"ether"},
         {"ifindex":2,"ifname":"renamed","flags":["UP"],"mtu":72,"link_type":"can","linkinfo":{"info_kind":"vcan"}},
         {"ifindex":3,"ifname":"vcan0","flags":[],"mtu":16,"link_type":"can"},
-        {"ifindex":4,"ifname":"bus","flags":["UP"],"mtu":72,"link_type":"can","linkinfo":{"info_data":{"ctrlmode":["FD"],"data_bittiming":{"bitrate":2000000}}}},
+        {"ifindex":4,"ifname":"bus","flags":["UP"],"mtu":72,"link_type":"can","linkinfo":{"info_data":{"bittiming":{"bitrate":1000000},"ctrlmode":["FD"],"data_bittiming":{"bitrate":2000000}}}},
         {"ifindex":5,"ifname":"unknown","flags":["UP"],"mtu":72,"link_type":"can"}]"#).unwrap();
         assert_eq!(links.len(), 4);
         assert!(links[0].virtual_can && links[0].brs);
         assert!(!links[1].virtual_can && !links[1].up && !links[1].fd);
         assert!(links[2].brs);
+        assert_eq!(links[0].kind.as_deref(), Some("vcan"));
+        assert_eq!(links[0].bitrate, None);
+        assert_eq!(links[2].bitrate, Some(1_000_000));
+        assert_eq!(links[2].data_bitrate, Some(2_000_000));
         assert!(!links[3].brs);
         let brs = Frame::fd(StandardId::MAX, &[1; 12], true, false).unwrap();
         assert!(encode(&brs, &links[1]).is_err());

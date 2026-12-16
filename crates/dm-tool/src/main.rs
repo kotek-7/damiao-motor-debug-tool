@@ -8,7 +8,7 @@ use can::{Frame, Id, StandardId};
 use dm_motor::RegisterRead;
 use std::{env, process::ExitCode};
 
-const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool queue-vcan <vcan-interface> <rows-file> <repeat-count> <interval-ms>\n       dm-tool preview-frame <std|ext> <ID> <classic|rtr|fd|brs> <length> <hex-bytes>\n       dm-tool send-vcan <vcan-interface> <std|ext> <ID> <classic|rtr|fd|brs> <length> <hex-bytes>\n       dm-tool interfaces (Linux)\n       dm-tool simulate-vcan <vcan-interface> [--distinct-masters]\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool set-bandwidth-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <decimal I_BW>\n       dm-tool feedback <RX_ID> <RX_DATA> <ESC_ID:MASTER_ID>...\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nIDs, RID and payload bytes are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
+const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool queue-vcan <vcan-interface> <rows-file> <repeat-count> <interval-ms>\n       dm-tool preview-frame <std|ext> <ID> <classic|rtr|fd|brs> <length> <hex-bytes>\n       dm-tool send-vcan <vcan-interface> <std|ext> <ID> <classic|rtr|fd|brs> <length> <hex-bytes>\n       dm-tool interfaces [--details] (Linux)\n       dm-tool simulate-vcan <vcan-interface> [--distinct-masters]\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool set-bandwidth-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <decimal I_BW>\n       dm-tool feedback <RX_ID> <RX_DATA> <ESC_ID:MASTER_ID>...\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nIDs, RID and payload bytes are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
 
 fn digits(s: &str) -> &str {
     s.strip_prefix("0x")
@@ -190,9 +190,9 @@ fn inspect(args: &[String]) -> Result<(), String> {
         return gui::launch(rest.first().cloned());
     }
     #[cfg(target_os = "linux")]
-    if args == ["interfaces"] {
+    if args == ["interfaces"] || args == ["interfaces", "--details"] {
         for link in can::interfaces().map_err(|e| e.to_string())? {
-            println!(
+            print!(
                 "{} {} {} FD={} BRS={}",
                 link.index,
                 link.name,
@@ -200,6 +200,17 @@ fn inspect(args: &[String]) -> Result<(), String> {
                 link.fd,
                 link.brs
             );
+            if args.len() == 2 {
+                let rate =
+                    |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into());
+                print!(
+                    " kind={} bitrate={} data_bitrate={}",
+                    link.kind.as_deref().unwrap_or("unknown"),
+                    rate(link.bitrate),
+                    rate(link.data_bitrate)
+                );
+            }
+            println!();
         }
         return Ok(());
     }
