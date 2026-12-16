@@ -85,6 +85,8 @@ jobs:
           add-paths: |
             Cargo.toml
             Cargo.lock
+            README.md
+            docs/installation.md
       - name: Validate the generated PR head
         if: steps.pr.outputs.pull-request-operation == 'created' || steps.pr.outputs.pull-request-operation == 'updated'
         env:
@@ -120,6 +122,8 @@ jobs:
           dist/stage/dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C'
           sudo apt-get update -qq
           sudo apt-get install -y xvfb xauth x11-utils libgl1-mesa-dri
+          # The PID is local to the private X server session.
+          # shellcheck disable=SC2016
           xvfb-run -a bash -ec '
             LIBGL_ALWAYS_SOFTWARE=1 dist/stage/dm-tool gui & pid=$!
             trap "kill $pid || true" EXIT

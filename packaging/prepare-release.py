@@ -35,6 +35,9 @@ for member in members:
     assert data.count(old) == 1
     data = data.replace(old, prefix + next_version + '"\n')
 lock.write_text(data)
+for path in [Path("README.md"), Path("docs/installation.md")]:
+    if path.exists():
+        path.write_text(re.sub(r"(?<![\d.])" + re.escape(version) + r"(?![\d.])", next_version, path.read_text()))
 with open(os.environ["GITHUB_OUTPUT"], "a") as out:
     print(f"version={next_version}", file=out)
 Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(

@@ -7,8 +7,9 @@ mkdir -p dist/stage dist/assets
 install -m 755 target/release/dm-tool dist/stage/dm-tool
 strip dist/stage/dm-tool
 cp LICENSE README.md dist/stage/
-tar -czf "dist/assets/dm-tool-${VERSION}-linux-x86_64.tar.gz" -C dist/stage dm-tool LICENSE README.md
+cp -R docs dist/stage/
+tar -czf "dist/assets/dm-tool-${VERSION}-linux-x86_64.tar.gz" -C dist/stage dm-tool LICENSE README.md docs
 for format in deb rpm; do
     nfpm package --config packaging/nfpm.yaml --packager "$format" --target "dist/assets/dm-tool-${VERSION}-linux-x86_64.$format"
 done
-(cd dist/assets && sha256sum *.deb *.rpm *.tar.gz > SHA256SUMS)
+(cd dist/assets && sha256sum -- *.deb *.rpm *.tar.gz > SHA256SUMS)
