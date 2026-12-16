@@ -601,15 +601,55 @@ impl App {
             };
         }
         ui.collapsing("About and licenses", |ui| {
-        ui.label(format!(
-            "DAMIAO Motor Debug Tool {} · MIT",
-            env!("CARGO_PKG_VERSION")
-        ));
-        ui.label("Third-party licenses: THIRD-PARTY.txt in the archive or /usr/share/licenses/dm-tool/THIRD-PARTY.txt");
-        ui.hyperlink_to(
-            "Manual and offline test instructions",
-            "https://github.com/kotek-7/damiao-motor-debug-tool#readme",
-        );
+            ui.label(format!(
+                "DAMIAO Motor Debug Tool {} · MIT",
+                env!("CARGO_PKG_VERSION")
+            ));
+            let executable = std::env::current_exe().ok();
+            let tag = concat!(
+                "https://github.com/kotek-7/damiao-motor-debug-tool/",
+                "blob/v",
+                env!("CARGO_PKG_VERSION"),
+                "/"
+            );
+            for (label, file, installed, source) in [
+                (
+                    "User manual",
+                    "README.md",
+                    "/usr/share/dm-tool/README.md",
+                    "README.md",
+                ),
+                (
+                    "MIT license",
+                    "LICENSE",
+                    "/usr/share/licenses/dm-tool/LICENSE",
+                    "LICENSE",
+                ),
+                (
+                    "Third-party notices",
+                    "THIRD-PARTY.txt",
+                    "/usr/share/licenses/dm-tool/THIRD-PARTY.txt",
+                    "packaging/licenses",
+                ),
+            ] {
+                let local = executable
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .and_then(|dir| {
+                        let path = if dir == std::path::Path::new("/usr/bin") {
+                            installed.into()
+                        } else {
+                            dir.join(file)
+                        };
+                        path.is_file().then_some(path)
+                    });
+                if ui.link(label).clicked() {
+                    let destination = local.unwrap_or_else(|| format!("{tag}{source}").into());
+                    if let Err(error) = open::that_detached(destination) {
+                        self.status = format!("Could not open {label}: {error}");
+                    }
+                }
+            }
         });
     }
     fn traffic(&mut self, ui: &mut egui::Ui) {
