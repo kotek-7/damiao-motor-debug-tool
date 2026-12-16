@@ -1,0 +1,13 @@
+name: Workspace Rust toolchain
+description: Install the Rust version declared in mise.toml
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        version=$(sed -n 's/^rust = "\([^"]*\)"/\1/p' mise.toml)
+        rustup toolchain install "$version" --profile minimal --component rustfmt,clippy
+        echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        shared-key: ubuntu24
