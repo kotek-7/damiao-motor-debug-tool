@@ -248,8 +248,10 @@ impl Analyzer {
         }
         ui.collapsing("Filters and export", |ui| {
             let old = self.filter.clone();
-            ui.horizontal_wrapped(|ui| {
-                for (name, value, options) in [
+            // 狭い画面や拡大表示でも、項目名と入力欄の対応を崩さない。
+            let pairs = if ui.available_width() >= 520. { 2 } else { 1 };
+            egui::Grid::new("traffic_filters").show(ui, |ui| {
+                let selections = [
                     (
                         "Direction",
                         &mut self.filter.direction,
@@ -266,8 +268,10 @@ impl Analyzer {
                         &["Standard", "Extended"][..],
                     ),
                     ("Flag", &mut self.filter.flag, &["BRS", "ESI"][..]),
-                ] {
-                    egui::ComboBox::from_label(name)
+                ];
+                for (i, (name, value, options)) in selections.into_iter().enumerate() {
+                    let label = ui.label(name);
+                    egui::ComboBox::from_id_salt(name)
                         .selected_text(if value.is_empty() {
                             "All"
                         } else {
@@ -278,16 +282,26 @@ impl Analyzer {
                             for &option in options {
                                 ui.selectable_value(value, option.into(), option);
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    if (i + 1) % pairs == 0 {
+                        ui.end_row();
+                    }
+                }
+                let inputs = [
+                    ("CAN ID (hex)", &mut self.filter.id),
+                    ("Payload length (bytes)", &mut self.filter.length),
+                ];
+                for (i, (name, input)) in inputs.into_iter().enumerate() {
+                    let label = ui.label(name);
+                    ui.add(egui::TextEdit::singleline(input).desired_width(92.))
+                        .labelled_by(label.id);
+                    if (i + 1) % pairs == 0 {
+                        ui.end_row();
+                    }
                 }
             });
-            for (label, input) in [
-                ("CAN ID (hex)", &mut self.filter.id),
-                ("Payload length (bytes)", &mut self.filter.length),
-            ] {
-                let l = ui.label(label);
-                ui.text_edit_singleline(input).labelled_by(l.id);
-            }
             if old != self.filter {
                 self.refilter();
             }
