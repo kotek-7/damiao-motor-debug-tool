@@ -1,4 +1,3 @@
-mod simulator;
 mod worker;
 
 use can::{Id, Origin};

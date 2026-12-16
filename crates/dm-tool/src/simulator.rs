@@ -49,3 +49,29 @@ impl Channel for Simulator {
         Err(TransportError::Timeout)
     }
 }
+
+#[cfg(target_os = "linux")]
+pub fn serve(name: &str) -> Result<(), TransportError> {
+    use std::{
+        io::{self, Write},
+        time::Duration,
+    };
+    let mut bus = can::Connection::open_virtual(name)?;
+    let mut simulator = Simulator::default();
+    println!("Ready on {name}");
+    io::stdout().flush()?;
+    loop {
+        let req = match bus.receive(Instant::now() + Duration::from_secs(1)) {
+            Ok(rx) if rx.origin == Origin::LocalPeer => rx.frame,
+            Ok(_) | Err(TransportError::Timeout) => continue,
+            Err(e) => return Err(e),
+        };
+        let deadline = Instant::now() + Duration::from_millis(200);
+        simulator.send(&req, deadline)?;
+        while let Some(rx) = simulator.try_receive()? {
+            if rx.origin == Origin::LocalPeer {
+                bus.send(&rx.frame, deadline)?;
+            }
+        }
+    }
+}

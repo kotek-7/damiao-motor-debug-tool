@@ -1,11 +1,13 @@
 //! Offline inspection of one legacy CAN register read.
 #[cfg(feature = "gui")]
 mod gui;
+#[cfg(any(target_os = "linux", feature = "gui"))]
+mod simulator;
 use can::{Frame, Id, StandardId};
 use dm_motor::RegisterRead;
 use std::{env, process::ExitCode};
 
-const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool interfaces (Linux)\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nAll values are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
+const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool interfaces (Linux)\n       dm-tool simulate-vcan <vcan-interface>\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nAll values are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
 
 fn digits(s: &str) -> &str {
     s.strip_prefix("0x")
@@ -31,7 +33,37 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 
+fn register(esc: &str, master: &str, rid: &str) -> Result<RegisterRead, String> {
+    Ok(RegisterRead {
+        esc: id(esc)?,
+        master: id(master)?,
+        rid: hex_number(rid)
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(|| format!("invalid RID: {rid}"))?,
+    })
+}
+
 fn inspect(args: &[String]) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    match args {
+        [cmd, name] if cmd == "simulate-vcan" => {
+            return simulator::serve(name).map_err(|e| e.to_string());
+        }
+        [cmd, name, esc, master, rid] if cmd == "read-vcan" => {
+            let read = register(esc, master, rid)?;
+            let bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
+            let value = dm_motor::Controller::simulated(bus)
+                .read(
+                    read,
+                    std::time::Instant::now() + std::time::Duration::from_millis(200),
+                    |_| {},
+                )
+                .map_err(|e| e.to_string())?;
+            println!("value {}", hex(&value));
+            return Ok(());
+        }
+        _ => {}
+    }
     #[cfg(feature = "gui")]
     if let [cmd, rest @ ..] = args
         && cmd == "gui"
@@ -59,13 +91,7 @@ fn inspect(args: &[String]) -> Result<(), String> {
     if cmd != "read-register" || !matches!(rx.len(), 0 | 2) {
         return Err(USAGE.into());
     }
-    let read = RegisterRead {
-        esc: id(esc)?,
-        master: id(master)?,
-        rid: hex_number(rid)
-            .and_then(|n| u8::try_from(n).ok())
-            .ok_or_else(|| format!("invalid RID: {rid}"))?,
-    };
+    let read = register(esc, master, rid)?;
     let request = read.request();
     let id_number = match request.id() {
         Id::Standard(id) => u32::from(id.as_raw()),

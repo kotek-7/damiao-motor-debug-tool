@@ -97,6 +97,16 @@ fn io_error(e: io::Error) -> TransportError {
 }
 
 impl Connection {
+    /// Resolve by kernel link kind. Interface names alone do not establish
+    /// whether sending on a link would reach physical hardware.
+    pub fn open_virtual(name: &str) -> Result<Self, TransportError> {
+        let link = interfaces()?
+            .into_iter()
+            .find(|i| i.name == name && i.virtual_can)
+            .ok_or(TransportError::Unsupported("select an existing vcan link"))?;
+        Self::open(&link)
+    }
+
     pub fn open(selected: &Interface) -> Result<Self, TransportError> {
         let interface = interfaces()?
             .into_iter()

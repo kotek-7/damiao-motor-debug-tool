@@ -1,4 +1,4 @@
-use super::simulator::Simulator;
+use crate::simulator::Simulator;
 use can::{Channel, Origin, TransportError};
 use dm_motor::{Candidate, Controller, Discovery, Motor, Traffic};
 use std::{
@@ -68,13 +68,9 @@ impl Worker {
             let result = match vcan {
                 None => run(Simulator::default(), &rx, &tx, &stop, log),
                 #[cfg(target_os = "linux")]
-                Some(name) => (|| {
-                    let link = can::interfaces()?
-                        .into_iter()
-                        .find(|i| i.name == name && i.virtual_can)
-                        .ok_or(TransportError::Unsupported("select an existing vcan link"))?;
-                    run(can::Connection::open(&link)?, &rx, &tx, &stop, log)
-                })(),
+                Some(name) => {
+                    (|| run(can::Connection::open_virtual(&name)?, &rx, &tx, &stop, log))()
+                }
                 #[cfg(not(target_os = "linux"))]
                 Some(_) => Err(TransportError::Unsupported("vcan requires Linux")),
             };
@@ -291,5 +287,31 @@ mod load_tests {
         assert_eq!(w.records.try_iter().count(), 512);
         assert!(w.dropped.load(Ordering::Relaxed) > 0);
         drop(w);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires DM_VCAN_A with a separate dm-tool simulate-vcan peer"]
+fn vcan_gui_worker_discovers_and_reads_both_motors() {
+    let name = std::env::var("DM_VCAN_A").unwrap();
+    let worker = Worker::start(Some(name));
+    let next = || worker.results.recv_timeout(Duration::from_secs(4)).unwrap();
+    assert!(matches!(next(), ResultEvent::Connected));
+    worker.commands.send(Command::Discover).unwrap();
+    let ResultEvent::Found(c) = next() else {
+        panic!("no scan result")
+    };
+    assert_eq!(c.len(), 2);
+    for target in c {
+        worker
+            .commands
+            .send(Command::Read(target.motor, 36))
+            .unwrap();
+        let ResultEvent::Value(m, 36, v) = next() else {
+            panic!("no register reply")
+        };
+        assert_eq!(m, target.motor);
+        assert_eq!(v, [m.esc.as_raw() as u8, 0, 0, 0]);
     }
 }
