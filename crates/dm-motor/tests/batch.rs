@@ -53,6 +53,17 @@ fn reads_every_documented_rid_and_keeps_missing_rows() {
     assert!(matches!(rows[38].result, RowResult::Read(_)));
 }
 #[test]
+fn invalid_float_keeps_wire_bytes_and_does_not_abort_other_reads() {
+    let bits = f32::from_bits(0x7fc00024);
+    let mut reader = Controller::new(Bus {
+        values: [bits, 1., 1., 1., 1.],
+        ..Default::default()
+    });
+    let rows = reader.read_batch(motor(), || false, |_| {});
+    assert_eq!(rows[24].result, RowResult::InvalidFloat(bits.to_le_bytes()));
+    assert_eq!(rows[25].result, RowResult::Read(1f32.to_le_bytes()));
+}
+#[test]
 fn disconnected_and_cancelled_rows_remain_unattempted() {
     let mut r = Controller::new(Bus {
         disconnect: Some(1),
