@@ -70,3 +70,5 @@ mod batch;
 pub use batch::{
     BULK_RIDS, BatchRow, DuplicateRegister, GainEdit, RowResult, register_name, register_text,
 };
+mod control;
+pub use control::FeedbackRequest;

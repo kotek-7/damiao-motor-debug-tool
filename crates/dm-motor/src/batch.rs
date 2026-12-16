@@ -87,6 +87,7 @@ impl GainEdit {
 pub enum RowResult {
     Read([u8; 4]),
     Verified { previous: [u8; 4], value: [u8; 4] },
+    InvalidFloat([u8; 4]),
     Failed(String),
     Skipped,
 }
@@ -116,6 +117,12 @@ impl<C: Channel> Controller<C> {
                         Instant::now() + Duration::from_millis(200),
                         &mut trace,
                     ) {
+                        Ok(bytes)
+                            if !matches!(rid,7..=10|13..=16|35|36)
+                                && !f32::from_le_bytes(bytes).is_finite() =>
+                        {
+                            RowResult::InvalidFloat(bytes)
+                        }
                         Ok(bytes) => RowResult::Read(bytes),
                         Err(e) => {
                             interrupted =

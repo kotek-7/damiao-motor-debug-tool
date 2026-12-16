@@ -13,12 +13,14 @@ pub enum ReadError {
     Transport(TransportError),
     UnresolvedPreviousRead,
     UnresolvedPreviousWrite,
+    UnresolvedFeedback,
 }
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport(e) => e.fmt(f),
+            Self::UnresolvedFeedback => f.write_str("previous feedback wait is unresolved"),
             Self::UnresolvedPreviousRead | Self::UnresolvedPreviousWrite => f.write_str(
                 "previous register operation is unresolved; identical replies cannot be correlated",
             ),
@@ -34,10 +36,16 @@ impl From<TransportError> for ReadError {
 
 /// Serial register reads on one owned channel. A timed-out reply has no
 /// transaction ID; keep its key unresolved for this session.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+enum Key {
+    Register(u16, u16, u8, u8),
+    Feedback(crate::Motor),
+}
+
 pub struct Controller<C> {
     channel: C,
     accept_local_peer: bool,
-    unresolved: HashSet<(u16, u16, u8, u8)>,
+    unresolved: HashSet<Key>,
     disconnected: bool,
 }
 
@@ -86,17 +94,62 @@ impl<C: Channel> Controller<C> {
         op: u8,
         payload: [u8; 4],
         deadline: Instant,
-        mut trace: impl FnMut(Traffic),
+        trace: impl FnMut(Traffic),
     ) -> Result<[u8; 4], ReadError> {
-        let key = (read.master.as_raw(), read.esc.as_raw(), read.rid, op);
+        let key = Key::Register(read.master.as_raw(), read.esc.as_raw(), read.rid, op);
+        self.transaction(key, read.command(op, payload), deadline, trace, |f| {
+            read.match_reply(f, op)
+        })
+    }
+
+    /// Observe feedback after a command on this channel. Feedback carries no
+    /// transaction ID, so this does not prove that a command was executed.
+    pub fn observe_feedback(
+        &mut self,
+        motor: crate::Motor,
+        motors: &[crate::Motor],
+        request: crate::FeedbackRequest,
+        deadline: Instant,
+        trace: impl FnMut(Traffic),
+    ) -> Result<crate::Feedback, ReadError> {
+        if !motors.contains(&motor)
+            || motors.iter().any(|other| {
+                *other != motor
+                    && (other.esc == motor.esc
+                        || (other.master == motor.master
+                            && other.esc.as_raw() & 15 == motor.esc.as_raw() & 15))
+            })
+        {
+            return Err(
+                TransportError::Unsupported("ambiguous or undiscovered feedback target").into(),
+            );
+        }
+        let command = request.frame(motor).ok_or(TransportError::Unsupported(
+            "invalid velocity or command CAN ID",
+        ))?;
+        self.transaction(Key::Feedback(motor), command, deadline, trace, |f| {
+            crate::Feedback::decode(f, motors)
+                .ok()
+                .filter(|v| v.motor == motor)
+        })
+    }
+
+    fn transaction<T>(
+        &mut self,
+        key: Key,
+        frame: Frame,
+        deadline: Instant,
+        mut trace: impl FnMut(Traffic),
+        decode: impl Fn(&Frame) -> Option<T>,
+    ) -> Result<T, ReadError> {
         if self.disconnected {
             return Err(TransportError::Disconnected.into());
         }
         if self.unresolved.contains(&key) {
-            return Err(if op == 0x33 {
-                ReadError::UnresolvedPreviousRead
-            } else {
-                ReadError::UnresolvedPreviousWrite
+            return Err(match key {
+                Key::Register(_, _, _, 0x33) => ReadError::UnresolvedPreviousRead,
+                Key::Register(..) => ReadError::UnresolvedPreviousWrite,
+                Key::Feedback(_) => ReadError::UnresolvedFeedback,
             });
         }
         if Instant::now() >= deadline {
@@ -117,7 +170,6 @@ impl<C: Channel> Controller<C> {
                 }
             }
         }
-        let frame = read.command(op, payload);
         if let Err(error) = self.channel.send(&frame, deadline) {
             self.disconnected = matches!(error, TransportError::Disconnected);
             return Err(error.into());
@@ -138,7 +190,7 @@ impl<C: Channel> Controller<C> {
             };
             let eligible = rx.origin == Origin::Bus
                 || (self.accept_local_peer && rx.origin == Origin::LocalPeer);
-            let value = eligible.then(|| read.match_reply(&rx.frame, op)).flatten();
+            let value = eligible.then(|| decode(&rx.frame)).flatten();
             let arrived = Instant::now();
             trace(Traffic::Received(rx));
             if arrived >= deadline {
