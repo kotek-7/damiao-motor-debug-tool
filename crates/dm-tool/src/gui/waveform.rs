@@ -60,7 +60,7 @@ fn values(f: Feedback) -> [u16; 5] {
 pub(super) struct Waveform {
     samples: VecDeque<Sample>,
     limits: HashMap<Motor, [f64; 3]>,
-    anchor: Option<Duration>,
+    anchor: Option<Sample>,
     evicted: usize,
     target: Option<Motor>,
     pub(super) visible: usize,
@@ -296,7 +296,7 @@ impl Waveform {
             .x_axis_label("Worker observation time (s)")
             .show(ui, |plot| {
                 if let Some(t) = self.anchor {
-                    plot.vline(egui_plot::VLine::new("Range start", t.as_secs_f64()));
+                    plot.vline(egui_plot::VLine::new("Range start", t.time.as_secs_f64()));
                 }
                 if !self.follow
                     && let Some(point) = data.get(self.cursor)
@@ -327,7 +327,7 @@ impl Waveform {
         if plot.response.drag_started_by(primary)
             && let Some(pos) = ui.input(|i| i.pointer.press_origin())
         {
-            self.anchor = Some(data[index(pos)].time);
+            self.anchor = Some(data[index(pos)]);
         }
         if (plot.response.clicked_by(primary)
             || plot.response.dragged_by(primary)
@@ -383,7 +383,7 @@ impl Waveform {
             ui.label(format!("{p:.5} rad · {v:.5} rad/s · {t:.5} N·m"));
         }
         if ui.button("Mark range start at this sample").clicked() {
-            self.anchor = Some(s.time);
+            self.anchor = Some(s);
         }
         if ui
             .add_enabled(self.anchor.is_some(), egui::Button::new("Clear range"))
@@ -393,18 +393,18 @@ impl Waveform {
         }
         let subset = match self.anchor {
             Some(t) => {
-                let lo = t.min(s.time);
-                let hi = t.max(s.time);
-                if !data.iter().any(|point| point.time == t) {
+                let lo = t.sequence.min(s.sequence);
+                let hi = t.sequence.max(s.sequence);
+                if !data.iter().any(|point| point.sequence == t.sequence) {
                     ui.label("Range start no longer retained");
                     &data[..0]
                 } else {
-                    let selected = &data[data.partition_point(|v| v.time < lo)
-                        ..data.partition_point(|v| v.time <= hi)];
+                    let selected = &data[data.partition_point(|v| v.sequence < lo)
+                        ..data.partition_point(|v| v.sequence <= hi)];
                     ui.label(format!(
                         "Range {:.6}–{:.6} s · {} samples",
-                        lo.as_secs_f64(),
-                        hi.as_secs_f64(),
+                        selected[0].time.as_secs_f64(),
+                        selected[selected.len() - 1].time.as_secs_f64(),
                         selected.len()
                     ));
                     for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
@@ -417,23 +417,25 @@ impl Waveform {
             }
             None => data.as_slice(),
         };
-        let l = ui.label("CSV path");
-        ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
-        if ui
-            .add_enabled(
-                !self.path.trim().is_empty() && !subset.is_empty(),
-                egui::Button::new("Save captured samples"),
-            )
-            .clicked()
-        {
-            self.export_result = match export(Path::new(&self.path), subset) {
-                Ok(()) => format!("Saved {} samples", subset.len()),
-                Err(e) => format!("Export failed: {e}"),
-            };
-        }
-        if !self.export_result.is_empty() {
-            ui.label(&self.export_result);
-        }
+        ui.collapsing("Export waveform CSV", |ui| {
+            let l = ui.label("CSV path");
+            ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
+            if ui
+                .add_enabled(
+                    !self.path.trim().is_empty() && !subset.is_empty(),
+                    egui::Button::new("Save captured samples"),
+                )
+                .clicked()
+            {
+                self.export_result = match export(Path::new(&self.path), subset) {
+                    Ok(()) => format!("Saved {} samples", subset.len()),
+                    Err(e) => format!("Export failed: {e}"),
+                };
+            }
+            if !self.export_result.is_empty() {
+                ui.label(&self.export_result);
+            }
+        });
     }
 }
 

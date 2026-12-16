@@ -294,6 +294,7 @@ impl App {
                     scan = std::mem::take(&mut self.scan_on_connect);
                 }
                 ResultEvent::Found(c) => {
+                    self.page = Page::Registers;
                     self.status = if c.is_empty() {
                         "No replies. Check the peer on this vcan interface, then rescan.".into()
                     } else {
@@ -385,6 +386,9 @@ impl App {
     fn connection_controls(&mut self, ui: &mut egui::Ui) {
         if self.worker.is_none() {
             ui.heading("CAN devices");
+            if self.devices.iter().all(|(_, _, available, _)| !available) {
+                ui.label("No active vcan interface");
+            }
             for (name, _, enabled, label) in &self.devices {
                 ui.add_enabled_ui(*enabled, |ui| {
                     ui.radio_value(&mut self.source, Source::Interface(name.clone()), label);
@@ -417,24 +421,24 @@ impl App {
             {
                 self.submit(Command::Discover, "Scanning IDs 00–7F");
             }
+            if self.connected
+                && (self.scanned || self.raw_session)
+                && ui
+                    .add_enabled(
+                        !self.busy && !self.streaming && !self.queue_active,
+                        egui::Button::new("Reconnect and rescan"),
+                    )
+                    .clicked()
+            {
+                self.close("Closing session".into());
+                self.connect();
+                self.scan_on_connect = true;
+            }
             if self.worker.is_some() && ui.button("Disconnect channel").clicked() {
                 self.close("Disconnected by operator".into());
             }
         });
 
-        if self.connected
-            && (self.scanned || self.raw_session)
-            && ui
-                .add_enabled(
-                    !self.busy && !self.streaming && !self.queue_active,
-                    egui::Button::new("Reconnect and rescan"),
-                )
-                .clicked()
-        {
-            self.close("Closing session".into());
-            self.connect();
-            self.scan_on_connect = true;
-        }
         if self.streaming && ui.button("Stop periodic transmission").clicked() {
             self.submit(Command::StopStream, "Stopping periodic transmission");
         }
@@ -638,6 +642,7 @@ impl eframe::App for App {
             .fill(ui.visuals().panel_fill)
             .inner_margin(12)
             .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 ScrollArea::vertical().id_salt("workspace").show(ui, |ui| {
                     self.connection_controls(ui);
                     if self.scanned && self.connected {
@@ -763,7 +768,13 @@ fn reconnect_keeps_received_frames_and_never_restores_transmission() {
     app.connect();
     assert!(!app.streaming && !app.raw_session && !app.queue_active);
     assert_eq!(app.archives.len(), 1);
-    assert!(app.archives[0].1.latest_received().is_some());
+    let (channel, archive, _) = &app.archives[0];
+    assert!(archive.latest_received().is_some());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("previous.csv");
+    archive.export(&file, channel).unwrap();
+    let csv = std::fs::read_to_string(file).unwrap();
+    assert!(csv.contains("worker_elapsed_ns") && csv.contains("simulator,RX local"));
     assert!(app.history.latest_received().is_none());
     app.scan_on_connect = true;
     wait_scan(&mut app);

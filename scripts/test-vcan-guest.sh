@@ -43,6 +43,7 @@ run() {
  /bin/ip link set vcanA mtu 72 up && /bin/ip link set vcanB mtu 16 up || return 1
  /bin/ip -j -d link show type vcan
  export DM_VCAN_A=vcanA DM_VCAN_B=vcanB
+ /gui-test --list | grep -q "gui::empty_vcan_recovers_with_a_new_peer: test" || return 1
  /gui-test --ignored --exact gui::empty_vcan_recovers_with_a_new_peer --nocapture || return 1
  /test --ignored --exact two_channel_round_trip --nocapture || return 1
  /tool-test --ignored --exact queue_validates_before_send_and_preserves_order --nocapture || return 1
@@ -84,5 +85,5 @@ chmod +x "$guest/init"
 accel=tcg
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=kvm; fi
 timeout 150 qemu-system-x86_64 -accel "$accel" -m 1536M -nodefaults -no-reboot -nographic -serial stdio -nic none -kernel "$kernel" -initrd "$d/init.cpio.gz" -append 'console=ttyS0 quiet panic=-1' > "$d/serial.log" 2>&1 || true
-tail -45 "$d/serial.log"
+cat "$d/serial.log"
 grep -q GUEST_TEST_PASSED "$d/serial.log"

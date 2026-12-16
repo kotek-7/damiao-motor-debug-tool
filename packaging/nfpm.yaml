@@ -17,9 +17,12 @@ contents:
     dst: /usr/share/dm-tool/README.md
   - src: dist/stage/THIRD-PARTY.txt
     dst: /usr/share/licenses/dm-tool/THIRD-PARTY.txt
-  - src: dist/stage/docs/
-    dst: /usr/share/dm-tool/docs/
-    type: tree
+  - src: docs/installation.md
+    dst: /usr/share/dm-tool/docs/installation.md
+  - src: docs/vcan.md
+    dst: /usr/share/dm-tool/docs/vcan.md
+  - src: docs/images/gui-waveforms.png
+    dst: /usr/share/dm-tool/docs/images/gui-waveforms.png
 overrides:
   deb:
     depends: [libc6 (>= 2.39), libgcc-s1, libegl1, libgl1, libwayland-client0, libx11-6, libxkbcommon-x11-0, iproute2]

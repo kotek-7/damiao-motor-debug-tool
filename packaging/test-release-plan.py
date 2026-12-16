@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -20,7 +21,6 @@ for path, subject, bumps in [
                   *[str(p.relative_to(root)) for p in (root / "crates").glob("*/Cargo.toml")]]:
             (repo / f).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / f, repo / f)
-        import tomllib
         version = tomllib.loads((repo / "Cargo.toml").read_text())["workspace"]["package"]["version"]
         run("git", "init", "-q")
         run("git", "config", "user.name", "Release test")
@@ -39,4 +39,8 @@ for path, subject, bumps in [
             env={**os.environ, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": tmp})
         assert output.exists() == bumps, subject
         if bumps:
-            assert "version=" in output.read_text()
+            next_version = output.read_text().strip().removeprefix("version=")
+            readme = (repo / "README.md").read_text()
+            assert "releases/download/v" + next_version in readme
+            if "v0.1.0では" in (root / "README.md").read_text():
+                assert "v0.1.0では" in readme

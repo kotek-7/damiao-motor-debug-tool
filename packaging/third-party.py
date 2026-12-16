@@ -29,6 +29,8 @@ with destination.open("w") as out:
             if "Apache-2.0" not in (pkg["license"] or ""):
                 raise ValueError(f"Missing license file for {name} {version}")
             files = [Path("packaging/licenses/accesskit/LICENSE-APACHE")]
+            if "accesskit" in (pkg["repository"] or "").lower() and "MIT" in pkg["license"]:
+                files.append(Path("packaging/licenses/accesskit/LICENSE-MIT"))
         if name == "epaint_default_fonts":
             files.extend(sorted((root / "fonts").glob("*.txt")))
         print(f"\n{name} {version}\n{pkg['repository'] or ''}\n{pkg['license'] or ''}", file=out)

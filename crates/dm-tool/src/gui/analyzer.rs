@@ -178,7 +178,7 @@ impl Analyzer {
         }
         w.flush()
     }
-    fn export(&self, path: &Path, channel: &str) -> io::Result<()> {
+    pub(super) fn export(&self, path: &Path, channel: &str) -> io::Result<()> {
         if self.omitted.iter().all(|v| *v) {
             return Err(io::Error::other("choose at least one column"));
         }
