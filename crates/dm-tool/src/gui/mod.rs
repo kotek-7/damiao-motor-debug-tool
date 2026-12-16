@@ -23,7 +23,8 @@ pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.global_style_mut(appearance::configure);
-            let mut app = App::new(vcan);
+            let mut app = App::new(Source::from_arg(vcan));
+            app.refresh_devices();
             if let Some(path) = preference_path()
                 && let Ok(saved) = std::fs::read_to_string(path)
             {
@@ -71,9 +72,33 @@ fn visible_samples(saved: Option<&str>) -> usize {
         .filter(|v| matches!(v, 25 | 100 | 500 | 4096))
         .unwrap_or(100)
 }
+#[derive(Clone, PartialEq)]
+enum Source {
+    Interface(String),
+    Simulation,
+}
+impl Source {
+    fn from_arg(arg: Option<String>) -> Self {
+        Self::Interface(arg.unwrap_or_default())
+    }
+    fn ready(&self) -> bool {
+        match self {
+            Self::Interface(name) => !name.trim().is_empty(),
+            Self::Simulation => true,
+        }
+    }
+    fn channel(&self) -> &str {
+        match self {
+            Self::Interface(name) => name,
+            Self::Simulation => "simulator",
+        }
+    }
+}
 struct App {
     zoom: f32,
-    vcan: Option<String>,
+    source: Source,
+    captured_channel: String,
+    devices: Vec<(String, bool, String)>,
     worker: Option<Worker>,
     status: String,
     connected: bool,
@@ -98,10 +123,12 @@ struct App {
 }
 
 impl App {
-    fn new(vcan: Option<String>) -> Self {
+    fn new(source: Source) -> Self {
         Self {
             zoom: 1.,
-            vcan,
+            source,
+            captured_channel: String::new(),
+            devices: vec![],
             worker: None,
             status: "Disconnected".into(),
             connected: false,
@@ -125,13 +152,58 @@ impl App {
             dropped: 0,
         }
     }
+    fn refresh_devices(&mut self) {
+        #[cfg(target_os = "linux")]
+        match can::interfaces() {
+            Ok(links) => {
+                self.devices = links
+                    .into_iter()
+                    .map(|i| {
+                        let label = if !i.up {
+                            format!("{} (down)", i.name)
+                        } else if !i.virtual_can {
+                            format!("{} (physical CAN, listing only)", i.name)
+                        } else {
+                            i.name.clone()
+                        };
+                        (i.name, i.virtual_can && i.up, label)
+                    })
+                    .collect();
+                if let Source::Interface(n) = &self.source
+                    && !self
+                        .devices
+                        .iter()
+                        .any(|(name, enabled, _)| name == n && *enabled)
+                {
+                    self.source = Source::Interface(String::new());
+                }
+            }
+            Err(e) => {
+                self.status = format!("Device listing failed: {e}");
+                self.devices.clear();
+                if matches!(self.source, Source::Interface(_)) {
+                    self.source = Source::Interface(String::new());
+                }
+            }
+        }
+    }
     fn connect(&mut self) {
+        if !self.source.ready() {
+            return;
+        }
         let display = (self.zoom, self.waveform.visible);
         let distinct = self.distinct;
-        *self = Self::new(self.vcan.clone());
+        let devices = std::mem::take(&mut self.devices);
+        *self = Self::new(self.source.clone());
+        self.devices = devices;
         (self.zoom, self.waveform.visible) = display;
         self.distinct = distinct;
-        self.worker = Some(Worker::open(self.vcan.clone(), self.distinct));
+        self.captured_channel = self.source.channel().to_owned();
+        let link = match &self.source {
+            Source::Interface(name) => Some(name.clone()),
+            Source::Simulation => None,
+        };
+        self.worker = Some(Worker::open(link, self.distinct));
         self.status = "Connecting".into();
     }
     fn close(&mut self, message: String) {
@@ -268,16 +340,33 @@ impl eframe::App for App {
             .inner_margin(12)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                ui.heading(self.vcan.as_ref().map_or_else(
-                    || "Simulated motors".into(),
-                    |s| format!("Virtual CAN · {s}"),
-                ));
-                if self.vcan.is_none() && self.worker.is_none() {
-                    ui.checkbox(&mut self.distinct, "Separate simulated master IDs");
+                ui.heading("CAN devices");
+                if self.worker.is_none() {
+                    for (name, enabled, label) in &self.devices {
+                        ui.add_enabled_ui(*enabled, |ui| {
+                            ui.radio_value(
+                                &mut self.source,
+                                Source::Interface(name.clone()),
+                                label,
+                            );
+                        });
+                    }
+                    ui.radio_value(&mut self.source, Source::Simulation, "Simulator");
+                    if ui.button("Refresh devices").clicked() {
+                        self.refresh_devices();
+                    }
+                    if self.source == Source::Simulation {
+                        ui.checkbox(&mut self.distinct, "Separate simulated master IDs");
+                    }
+                } else {
+                    ui.label(self.source.channel());
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(self.worker.is_none(), egui::Button::new("Connect"))
+                        .add_enabled(
+                            self.worker.is_none() && self.source.ready(),
+                            egui::Button::new("Connect"),
+                        )
                         .clicked()
                     {
                         self.connect();
@@ -478,11 +567,7 @@ impl eframe::App for App {
                             };
                         }
                     });
-                    self.history.show(
-                        ui,
-                        self.vcan.as_deref().unwrap_or("simulator"),
-                        self.dropped,
-                    );
+                    self.history.show(ui, &self.captured_channel, self.dropped);
                 });
             });
     }
@@ -517,10 +602,19 @@ fn damaged_preferences_fall_back_to_display_defaults() {
     assert_eq!(std::fs::read_to_string(file).unwrap(), "2\n500\n");
     assert_eq!(valid_zoom(Some("2")), 2.);
     assert_eq!(visible_samples(Some("4096")), 4096);
-    let mut app = App::new(None);
+    let mut app = App::new(Source::Simulation);
     app.zoom = 2.;
     app.waveform.visible = 500;
     app.connect();
     assert_eq!((app.zoom, app.waveform.visible), (2., 500));
     assert!(!app.streaming && !app.queue_active && app.selected.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn normal_launch_waits_for_an_interface_and_simulation_is_opt_in() {
+    let mut app = App::new(Source::from_arg(None));
+    app.connect();
+    assert!(app.worker.is_none());
+    assert!(matches!(Source::from_arg(Some("vcanA".into())),Source::Interface(n) if n=="vcanA"));
 }

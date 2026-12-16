@@ -54,8 +54,8 @@ def tree():
     return names
 
 
-def wait(name):
-    until = time.monotonic() + 8
+def wait(name, timeout=8):
+    until = time.monotonic() + timeout
     while time.monotonic() < until:
         rows = tree()
         if any(n == name for _, n, _, _ in rows):
@@ -77,7 +77,7 @@ def tab(name, activate=True):
 Atspi.init()
 app = subprocess.Popen([os.environ["DM_UI_BIN"], "gui"])
 try:
-    wait("Connect")
+    wait("Simulator", timeout=30)
     windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
     print(windows, flush=True)
     win = int(re.search(r'(0x[0-9a-f]+) "DAMIAO Motor Debug Tool"', windows)[1], 16)
@@ -87,6 +87,7 @@ try:
     x.XSetInputFocus(d, win, 2, 0)
     x.XFlush(d)
     time.sleep(0.2)
+    tab("Simulator")
     tab("Connect")
     wait("Connected")
     tab("Raw CAN queue")

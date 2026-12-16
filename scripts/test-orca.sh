@@ -4,11 +4,12 @@ cd "$(dirname "$0")/.."
 cargo build --offline --locked -p dm-tool --features gui
 base=$(mktemp -d)
 echo "Speech and test logs: $base"
+cp --reflink=auto "${CARGO_TARGET_DIR:-target}/debug/dm-tool" "$base/dm-tool"
 export DM_UI_DRIVER="$PWD/scripts/test-orca.py"
 export WINIT_X11_SCALE_FACTOR=2
 export XDG_RUNTIME_DIR="$base/run" XDG_CONFIG_HOME="$base/config" XDG_CACHE_HOME="$base/cache" XDG_DATA_HOME="$base/data" XDG_STATE_HOME="$base/state"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$base/spd" "$base/log" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
-export GSETTINGS_BACKEND=memory LIBGL_ALWAYS_SOFTWARE=1 DM_UI_BIN="$PWD/target/debug/dm-tool" LANG=C.UTF-8
+export GSETTINGS_BACKEND=memory LIBGL_ALWAYS_SOFTWARE=1 DM_UI_BIN="$base/dm-tool" LANG=C.UTF-8
 unset WAYLAND_DISPLAY WAYLAND_SOCKET AT_SPI_BUS_ADDRESS DBUS_SESSION_BUS_ADDRESS PIPEWIRE_REMOTE PULSE_SERVER
 export ALSA_CONFIG_PATH="$base/alsa.conf"
 cat >"$ALSA_CONFIG_PATH" <<ALSA
