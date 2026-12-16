@@ -37,7 +37,16 @@ for member in members:
 lock.write_text(data)
 for path in [Path("README.md"), Path("docs/installation.md")]:
     if path.exists():
-        path.write_text(re.sub(r"(?<![\d.])" + re.escape(version) + r"(?![\d.])", next_version, path.read_text()))
+        text = path.read_text()
+        if path.name == "README.md":
+            before, heading, rest = text.partition("## インストール")
+            install, boundary, after = rest.partition("\n## ")
+            assert heading and boundary
+        else:
+            before = heading = boundary = after = ""
+            install = text
+        install = re.sub(r"(?<![\d.])" + re.escape(version) + r"(?![\d.])", next_version, install)
+        path.write_text(before + heading + install + boundary + after)
 with open(os.environ["GITHUB_OUTPUT"], "a") as out:
     print(f"version={next_version}", file=out)
 Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(

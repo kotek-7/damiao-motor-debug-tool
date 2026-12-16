@@ -18,7 +18,7 @@ for image in ubuntu:24.04 fedora:44; do
         else
             dnf install -y /pkg/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth xwininfo mesa-dri-drivers
         fi
-        bash /test/check-notices.sh /usr/share/doc/dm-tool/THIRD-PARTY.txt
+        bash /test/check-notices.sh /usr/share/licenses/dm-tool/THIRD-PARTY.txt
         dm-tool feedback 002 1101234567892A35 011:002 | grep -F "MOS 42 °C winding 53 °C"
         bash /test/test-window.sh
         if command -v apt-get >/dev/null; then apt-get remove -y dm-tool; else dnf remove -y dm-tool; fi

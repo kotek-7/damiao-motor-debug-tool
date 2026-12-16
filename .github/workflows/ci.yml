@@ -19,6 +19,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
       - run: cargo build --locked --workspace --all-features
+      - run: python3 packaging/test-release-plan.py
       - name: Offline CLI smoke test
         run: |
           target/debug/dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C'
@@ -37,7 +38,8 @@ jobs:
           apt-get download "linux-image-$kernel" "linux-modules-$kernel" "linux-modules-extra-$kernel"
           for deb in linux-*.deb; do dpkg-deb -x "$deb" guest-kernel; done
           export VCAN_KERNEL="$PWD/guest-kernel/boot/vmlinuz-$kernel"
-          export VCAN_MODULES=$(find "$PWD/guest-kernel" -type d -name "$kernel" -print -quit)
+          VCAN_MODULES=$(find "$PWD/guest-kernel" -type d -name "$kernel" -print -quit)
+          export VCAN_MODULES
           cd "$GITHUB_WORKSPACE"
           bash scripts/test-vcan-guest.sh
   distribution:
