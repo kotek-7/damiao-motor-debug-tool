@@ -49,16 +49,11 @@ mise use 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x
 
 ## 画面で調べる
 
-```mermaid
-flowchart LR
-    A["dm-tool gui"] --> B["CAN devices<br>リンクを選ぶ"]
-    B --> C["Connect"] --> D["Discover"] --> E["ESC · Master<br>モーターを選ぶ"]
-    E --> F["Waveforms"]
-    E --> G["Registers"]
-    E --> H["CAN traffic"]
+```sh
+dm-tool gui
 ```
 
-ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。[仮想CANの準備](docs/vcan.md)
+**CAN devices** でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> → <kbd>ESC · Master</kbd> の順に押すと、選んだモーターを調べられます。ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。[仮想CANの準備](docs/vcan.md)
 
 ### 温度や速度はいつ変わったか
 
