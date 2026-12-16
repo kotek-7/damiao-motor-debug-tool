@@ -1,45 +1,118 @@
+<div align="center">
+
+<img src="docs/images/icon.svg" width="96" alt="">
+
 # DAMIAO Motor Debug Tool
 
-DAMIAOモーターのCANフレームを読み、設定変更の応答と、位置・速度・トルク・温度の推移を調べるLinux用ツールです。DM3520の応答フレームを復号でき、仮想CANでは設定要求と応答を照合できます。物理CANデバイスは一覧表示まで対応しています。実機での駆動・停止・設定保持は未検証です。
+モーターの温度、設定値、CANの応答を1つの画面で調べる
 
-![ESC 011・Master 003のMOS温度と巻線温度、選択点の値と受信データ](docs/images/gui-waveforms.png)
+[![Release](https://img.shields.io/github/v/release/kotek-7/damiao-motor-debug-tool?label=release&color=4f7fc4)](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/kotek-7/damiao-motor-debug-tool/ci.yml?branch=main&label=CI)](https://github.com/kotek-7/damiao-motor-debug-tool/actions/workflows/ci.yml) [![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-a5c249?logo=linux&logoColor=white)](docs/installation.md) [![MIT](https://img.shields.io/github/license/kotek-7/damiao-motor-debug-tool?color=8795a1)](LICENSE)
 
-模擬通信で取得した温度波形。
+[インストール](#インストール) · [画面で調べる](#画面で調べる) · [ログを復号する](#ログを復号する) · [資料](#資料)
+
+<img src="docs/images/gui-waveforms.png" width="820" alt="MOSと巻線の温度波形。選択した点の時刻、温度、受信データが下に並ぶ">
+
+</div>
+
+> [!IMPORTANT]
+> 通信できる相手は仮想CAN（vcan）上の機器です。物理CANは一覧表示まで対応し、実機の駆動・停止・設定保持は未検証です。[機能ごとの対応範囲](docs/requirements.md)
 
 ## インストール
 
-[Linux x86_64向けの最新版](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) にGUIとCLIが入っています。
-
-| 環境 | 導入方法 |
-|---|---|
-| Ubuntu 24.04 / Fedora 44 | リリースのdebまたはrpmを保存して[パッケージをインストール](docs/installation.md#ubuntufedora) |
-| mise | `mise use 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]@latest'` |
-| Cargo | [公開タグからGUIまたはCLIをビルド](docs/installation.md#cargo) |
-
-tar.gzを使う場合は展開先で、以下の `dm-tool` を `./dm-tool` として実行してください。[チェックサム・実行時ライブラリ・更新と削除](docs/installation.md)
-
-## ログの1フレームから温度を読む
-
-ログに残った応答フレームは、CANに接続せずCLIで復号できます。引数は応答のCAN ID、8バイトのデータ、モーターIDと応答IDの組です。値はすべて16進数で指定します。
+**Ubuntu 24.04**
 
 ```sh
-dm-tool feedback 002 1101234567892A35 011:002
+url=$(curl -fsSL https://api.github.com/repos/kotek-7/damiao-motor-debug-tool/releases/latest | grep -o 'https://[^"]*\.deb')
+curl -fLO "$url" && sudo apt install "./${url##*/}"
 ```
 
-```text
+<details>
+<summary><b>Fedora 44</b></summary>
+
+```sh
+url=$(curl -fsSL https://api.github.com/repos/kotek-7/damiao-motor-debug-tool/releases/latest | grep -o 'https://[^"]*\.rpm')
+curl -fLO "$url" && sudo dnf install "./${url##*/}"
+```
+
+</details>
+
+<details>
+<summary><b>mise</b></summary>
+
+```sh
+mise use 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]@latest'
+```
+
+</details>
+
+[Cargo・tar.gz、チェックサムの照合、更新と削除](docs/installation.md)
+
+## 画面で調べる
+
+```mermaid
+flowchart LR
+    A["dm-tool gui"] --> B["CAN devices<br>リンクを選ぶ"]
+    B --> C["Connect"] --> D["Discover"] --> E["ESC · Master<br>モーターを選ぶ"]
+    E --> F["Waveforms"]
+    E --> G["Registers"]
+    E --> H["CAN traffic"]
+```
+
+ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。[仮想CANの準備](docs/vcan.md)
+
+### 温度や速度はいつ変わったか
+
+**Waveforms** で間隔と回数を決めて <kbd>Start periodic transmission</kbd> を押すと、位置・速度・トルク・温度が波形になります。点を選べば、その時刻の値と元の受信データが並びます。2点を選ぶと傾きが分かり、波形はCSVに保存できます。
+
+### 設定は書き込めたか
+
+<img src="docs/images/gui-registers.png" align="right" width="400" alt="39項目の読出結果。応答のない2項目が赤字で先頭に並び、ゲインの現在値と新しい値を見比べられる">
+
+**Registers → Batch registers** の <kbd>Read 39 registers</kbd> で設定を一度に読み出します。応答のない項目は、理由とともに先頭へ赤字で並びます。
+
+**Edit gains** では電流帯域と速度・位置ループのゲインを変更できます。書き込みのたびに応答と再読値を照合し、一致した項目だけを完了と数えます。
+
+<br clear="right">
+
+### 要求に応答は返ったか
+
+<img src="docs/images/gui-traffic.png" align="right" width="460" alt="送信要求、送信エコー、受信が時刻順に並ぶCAN通信の一覧">
+
+**CAN traffic** には送受信したフレームが時刻順に並びます。
+
+| 表示 | 意味 |
+|---|---|
+| `TX request` | 送信を要求した |
+| `TX echo` | リンクへ送り出された |
+| `RX` | 応答が届いた |
+
+`TX echo` の後に `RX` がなければ、相手が応答していません。IDや方向で絞り込み、CSVかExcelに保存できます。
+
+<br clear="right">
+
+## ログを復号する
+
+手元のログにある応答フレームは、CANにつながず1行で読めます。
+
+```console
+$ dm-tool feedback 002 1101234567892A35 011:002
 ESC 011 state 1 position 291 velocity 1110 torque 1929 (raw) MOS 42 °C winding 53 °C
 ```
 
-MOSはパワー素子、windingは巻線の温度です。位置・速度・トルクは対象モーターの換算上限が必要なため、生の整数値で表示しています。
+引数は、受信したCAN ID、8バイトのデータ、モーターと応答のCAN IDの組です。データは次のように分かれます。
 
-## GUIで応答を追う
+| `1` | `1` | `0123` | `456` | `789` | `2A` | `35` |
+|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| 状態 | IDの下位 | 位置 | 速度 | トルク | パワー素子 | 巻線 |
+| 1（有効） | 1 | 291 | 1110 | 1929 | **42 °C** | **53 °C** |
 
-`dm-tool gui` を起動し、**CAN devices** で接続先を選びます。**Connect → Discover** の後、画面上部で **ESC**（モーターID）と **Master**（応答ID）の組を選びます。[仮想CANリンクの準備と切断](docs/vcan.md)
+位置・速度・トルクはモーターごとの上限で換算する前の値です。
 
-| 調べたいこと | 操作と読み方 |
+## 資料
+
+| 知りたいこと | |
 |---|---|
-| 温度や速度の変化 | **Waveforms → Request status** で間隔と回数を入力し、**Start periodic transmission** を押します。表示する系列を選び、波形の点をクリックすると観測時刻・値・状態を確認できます。 |
-| 帯域幅やゲインの設定 | **Registers → Batch registers → Read 39 registers** で読み出します。失敗した項目は一覧の先頭に理由とともに表示されます。**Edit gains** で値を編集し、**Write and verify** で書込応答と再読値を照合します。 |
-| 応答が届かない要求 | **CAN traffic → Filters and export** で応答IDを絞ります。`TX request` は送信要求、`TX echo` は送信エコーです。`RX` の行で応答の時刻と内容を確認します。 |
-
-[CAN通信仕様](docs/can-protocol.md) · [機種・ファームウェア別の対応](docs/firmware-history.md) · [設計と対応範囲](docs/design.md) · [開発環境とテスト](docs/offline-tests.md)
+| フレームの形式とレジスタ | [CAN通信仕様](docs/can-protocol.md) · [フィールド一覧](docs/can-fields.md) |
+| 使っているファームウェアの通信方式 | [ファームウェアの版とV0の対応](docs/firmware-history.md) |
+| 公式DMToolとの違い | [機能対応表](docs/requirements.md) |
+| ソースの構成とビルド・試験 | [設計](docs/design.md) · [開発環境](docs/offline-tests.md) |

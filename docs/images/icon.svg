@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="モーターと波形">
+  <rect width="128" height="128" rx="28" fill="#19212a"/>
+  <g fill="none" stroke="#4f7fc4" stroke-width="7" stroke-linecap="round">
+    <circle cx="64" cy="64" r="39"/>
+    <path d="M64 14v9M64 105v9M14 64h9M105 64h9M28.6 28.6l6.4 6.4M93 93l6.4 6.4M28.6 99.4l6.4-6.4M93 35l6.4-6.4"/>
+  </g>
+  <path d="M36 66h12l8-20 13 38 9-18h14" fill="none" stroke="#a5c249" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
