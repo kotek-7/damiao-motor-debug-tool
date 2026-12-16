@@ -130,13 +130,20 @@ try:
         for c in value:
             key(c)
 
-    assert not any(n == "New I_BW" for _, n, _, _ in tree())
-    tab("Show failed registers only")
+    def has_register(prefix):
+        return any(n.startswith(prefix) for _, n, _, _ in tree())
+
+    assert has_register("RID 0x15 PMAX"), "successful reads are hidden by failures"
     tab("Edit gains")
     edit("New I_BW", "1500")
     edit("New KP_ASR", "4")
     tab("Write and verify 2 changes")
     wait("ESC 011 batch: 2 complete, 0 failed, 0 skipped")
+    assert has_register("RID 0x15 PMAX"), "a partial write discarded earlier reads"
+    tab("ESC 001 · Master 002")
+    assert not has_register("RID 0x"), "another motor's registers are shown"
+    tab("ESC 011 · Master 003")
+    assert has_register("RID 0x15 PMAX") and has_register("RID 0x27 KP_MAX")
     tab("Batch registers")
     tab("Waveforms")
     tab("Start periodic transmission")

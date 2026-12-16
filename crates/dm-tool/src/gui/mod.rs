@@ -9,7 +9,7 @@ mod worker;
 use can::{Id, Origin};
 use dm_motor::{Candidate, CurrentBandwidth, Motor, Traffic};
 use eframe::egui::{self, ScrollArea};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
 use worker::{Command, Record, ResultEvent, Worker};
 
 pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
@@ -104,7 +104,7 @@ struct App {
     status: String,
     connected: bool,
     busy: bool,
-    batch: batch::BatchPanel,
+    batches: HashMap<Motor, batch::BatchPanel>,
     waveform: waveform::Waveform,
     streaming: bool,
     distinct: bool,
@@ -138,7 +138,7 @@ impl App {
             status: "Disconnected".into(),
             connected: false,
             busy: false,
-            batch: Default::default(),
+            batches: HashMap::new(),
             waveform: Default::default(),
             streaming: false,
             distinct: false,
@@ -308,11 +308,18 @@ impl App {
                     self.value = Some((m, r, v));
                     if r == CurrentBandwidth::RID {
                         self.edit = f32::from_le_bytes(v).to_string();
+                    if let Some(batch) = self.batches.get_mut(&m) {
+                        batch.update(r, v);
+                    }
                     }
                     self.status = "Read complete".into();
                 }
                 ResultEvent::Verified(m, previous, bandwidth) => {
-                    self.value = Some((m, CurrentBandwidth::RID, bandwidth.value().to_le_bytes()));
+                    let raw = bandwidth.value().to_le_bytes();
+                    self.value = Some((m, CurrentBandwidth::RID, raw));
+                    if let Some(batch) = self.batches.get_mut(&m) {
+                        batch.update(CurrentBandwidth::RID, raw);
+                    }
                     self.status = format!(
                         "I_BW {} → {} · readback verified",
                         f32::from_le_bytes(previous),
@@ -322,7 +329,7 @@ impl App {
                 ResultEvent::Batch(m, rows) => {
                     self.batch_active = false;
                     self.waveform.register_limits(m, &rows);
-                    self.status = self.batch.finish(m, rows);
+                    self.status = self.batches.entry(m).or_default().finish(m, rows);
                 }
                 ResultEvent::Failed(message) => {
                     self.batch_active = false;
@@ -454,11 +461,12 @@ impl App {
         }
         if self.connected
             && self.status.contains(" batch:")
-            && self.batch.has_failures()
+            && let Some(batch) = self.selected.and_then(|m| self.batches.get_mut(&m))
+            && batch.latest_failed()
             && ui.button("Inspect failed registers").clicked()
         {
             self.page = Page::Registers;
-            self.batch.inspect_failures();
+            batch.inspect_failures();
         }
     }
     fn select_target(&mut self, ui: &mut egui::Ui) {
@@ -483,7 +491,6 @@ impl App {
             });
         });
         if previous != self.selected {
-            self.batch = Default::default();
             self.value = None;
             self.status.clear();
         }
@@ -557,10 +564,11 @@ impl App {
             && let Some(m) = self.selected
         {
             let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
-            if let Some(cmd) = self
-                .batch
-                .show(ui, m, unique && !self.busy && !self.streaming)
-            {
+            if let Some(cmd) = self.batches.entry(m).or_default().show(
+                ui,
+                m,
+                unique && !self.busy && !self.streaming,
+            ) {
                 if let Some(w) = &self.worker {
                     w.cancel_batch.store(false, Ordering::Release);
                 }

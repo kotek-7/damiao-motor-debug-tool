@@ -4,52 +4,95 @@ use eframe::egui;
 #[derive(Default)]
 pub(super) struct BatchPanel {
     rows: Vec<BatchRow>,
-    failures_only: bool,
+    latest_failed: bool,
     jump_requested: bool,
     edits: [String; 5],
     baseline: [Option<[u8; 4]>; 5],
 }
-impl BatchPanel {
-    pub fn finish(&mut self, m: Motor, rows: Vec<BatchRow>) -> String {
-        let mut ok = 0;
-        let mut failed = 0;
-        for row in &rows {
-            let raw = match &row.result {
-                RowResult::Read(v) | RowResult::Verified { value: v, .. } => {
-                    ok += 1;
-                    Some(*v)
-                }
-                RowResult::Failed(_) | RowResult::InvalidFloat(_) => {
-                    failed += 1;
-                    None
-                }
-                RowResult::Skipped => None,
-            };
-            if (24..=28).contains(&row.rid) {
-                let i = usize::from(row.rid - 24);
-                self.baseline[i] = raw;
-                self.edits[i] = raw
-                    .map(|v| f32::from_le_bytes(v).to_string())
-                    .unwrap_or_default();
-            }
+
+fn failed(row: &BatchRow) -> bool {
+    matches!(
+        row.result,
+        RowResult::Failed(_) | RowResult::InvalidFloat(_)
+    )
+}
+
+fn row_text(row: &BatchRow) -> String {
+    let value = match &row.result {
+        RowResult::Read(raw) => format!(
+            "{} [{}]",
+            register_text(row.rid, *raw),
+            super::super::hex(raw)
+        ),
+        RowResult::Verified { previous, value } => format!(
+            "{} → {} verified",
+            register_text(row.rid, *previous),
+            register_text(row.rid, *value)
+        ),
+        RowResult::InvalidFloat(raw) => {
+            format!("Non-finite value [{}]", super::super::hex(raw))
         }
-        let skipped = rows.len() - ok - failed;
-        self.failures_only = failed > 0;
-        self.rows = rows;
+        RowResult::Failed(reason) => format!("Failed: {reason}"),
+        RowResult::Skipped => "Skipped".into(),
+    };
+    format!(
+        "RID 0x{:02X} {}  {value}",
+        row.rid,
+        register_name(row.rid).unwrap()
+    )
+}
+
+impl BatchPanel {
+    /// 書込結果は一部の項目だけを含むため、読出済みの一覧に重ねる。
+    pub fn finish(&mut self, m: Motor, rows: Vec<BatchRow>) -> String {
+        let failures = rows.iter().filter(|row| failed(row)).count();
+        let skipped = rows
+            .iter()
+            .filter(|row| row.result == RowResult::Skipped)
+            .count();
+        let complete = rows.len() - failures - skipped;
+        self.latest_failed = failures > 0;
+        for row in rows {
+            self.replace(row);
+        }
         format!(
-            "ESC {:03X} batch: {ok} complete, {failed} failed, {skipped} skipped",
+            "ESC {:03X} batch: {complete} complete, {failures} failed, {skipped} skipped",
             m.esc.as_raw()
         )
     }
 
-    pub fn has_failures(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|r| matches!(r.result, RowResult::Failed(_) | RowResult::InvalidFloat(_)))
+    /// 一括読出の後に単独で読み書きした値を一覧に反映する。
+    pub fn update(&mut self, rid: u8, raw: [u8; 4]) {
+        if self.rows.iter().any(|row| row.rid == rid) {
+            self.replace(BatchRow {
+                rid,
+                result: RowResult::Read(raw),
+            });
+        }
+    }
+
+    fn replace(&mut self, row: BatchRow) {
+        if (24..=28).contains(&row.rid) {
+            let i = usize::from(row.rid - 24);
+            self.baseline[i] = match &row.result {
+                RowResult::Read(v) | RowResult::Verified { value: v, .. } => Some(*v),
+                _ => None,
+            };
+            self.edits[i] = self.baseline[i]
+                .map(|v| f32::from_le_bytes(v).to_string())
+                .unwrap_or_default();
+        }
+        match self.rows.binary_search_by_key(&row.rid, |r| r.rid) {
+            Ok(i) => self.rows[i] = row,
+            Err(i) => self.rows.insert(i, row),
+        }
+    }
+
+    pub fn latest_failed(&self) -> bool {
+        self.latest_failed
     }
 
     pub fn inspect_failures(&mut self) {
-        self.failures_only = true;
         self.jump_requested = true;
     }
 
@@ -64,32 +107,14 @@ impl BatchPanel {
                 {
                     command = Some(Command::ReadBatch(m));
                 }
-                if self.has_failures() {
-                    ui.checkbox(&mut self.failures_only, "Show failed registers only");
-                }
-                if self.failures_only {
-                    for row in &self.rows {
-                        let detail = match &row.result {
-                            RowResult::Failed(reason) => reason.clone(),
-                            RowResult::InvalidFloat(raw) => {
-                                format!("Non-finite: {}", super::super::hex(raw))
-                            }
-                            _ => continue,
-                        };
-                        let text = format!(
-                            "RID 0x{:02X} {} · {detail}",
-                            row.rid,
-                            register_name(row.rid).unwrap()
-                        );
-                        let response = ui.add(
-                            egui::Label::new(text).sense(egui::Sense::focusable_noninteractive()),
-                        );
-                        if std::mem::take(&mut self.jump_requested) {
-                            response.request_focus();
-                            response.scroll_to_me(Some(egui::Align::Center));
-                        }
+                for row in self.rows.iter().filter(|row| failed(row)) {
+                    let text = egui::RichText::new(row_text(row)).color(super::appearance::ERROR);
+                    let response = ui
+                        .add(egui::Label::new(text).sense(egui::Sense::focusable_noninteractive()));
+                    if std::mem::take(&mut self.jump_requested) {
+                        response.request_focus();
+                        response.scroll_to_me(Some(egui::Align::Center));
                     }
-                    return;
                 }
                 if self.baseline.iter().any(Option::is_some) {
                     ui.collapsing("Edit gains", |ui| {
@@ -160,31 +185,67 @@ impl BatchPanel {
                         });
                     });
                 }
-                for row in &self.rows {
-                    let value = match &row.result {
-                        RowResult::Read(raw) => format!(
-                            "{} [{}]",
-                            register_text(row.rid, *raw),
-                            super::super::hex(raw)
-                        ),
-                        RowResult::Verified { previous, value } => format!(
-                            "{} → {} verified",
-                            register_text(row.rid, *previous),
-                            register_text(row.rid, *value)
-                        ),
-                        RowResult::InvalidFloat(raw) => {
-                            format!("Non-finite value [{}]", super::super::hex(raw))
-                        }
-                        RowResult::Failed(reason) => format!("Failed: {reason}"),
-                        RowResult::Skipped => "Skipped".into(),
-                    };
-                    ui.label(format!(
-                        "RID 0x{:02X} {}  {value}",
-                        row.rid,
-                        register_name(row.rid).unwrap()
-                    ));
+                for row in self.rows.iter().filter(|row| !failed(row)) {
+                    ui.label(row_text(row));
                 }
             });
         command
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_results_keep_the_values_already_read() {
+        let id = can::StandardId::new(1).unwrap();
+        let motor = Motor {
+            esc: id,
+            master: id,
+        };
+        let value = |v: f32| v.to_le_bytes();
+        let read = |rid, v| BatchRow {
+            rid,
+            result: RowResult::Read(value(v)),
+        };
+        let mut panel = BatchPanel::default();
+        let status = panel.finish(
+            motor,
+            vec![
+                read(21, 12.5),
+                read(24, 1200.),
+                read(25, 1.),
+                BatchRow {
+                    rid: 39,
+                    result: RowResult::Failed("CAN I/O deadline expired".into()),
+                },
+            ],
+        );
+        assert_eq!(status, "ESC 001 batch: 3 complete, 1 failed, 0 skipped");
+        assert!(panel.latest_failed());
+        assert_eq!(panel.edits[0], "1200");
+
+        panel.finish(
+            motor,
+            vec![BatchRow {
+                rid: 25,
+                result: RowResult::Verified {
+                    previous: value(1.),
+                    value: value(4.),
+                },
+            }],
+        );
+        assert!(!panel.latest_failed());
+        assert_eq!(panel.rows.len(), 4);
+        assert_eq!(panel.rows[0], read(21, 12.5));
+        assert!(failed(&panel.rows[3]));
+        assert_eq!(panel.baseline[1], Some(value(4.)));
+
+        panel.update(24, value(1500.));
+        panel.update(14, *b"test");
+        assert_eq!(panel.rows[1], read(24, 1500.));
+        assert_eq!(panel.edits[0], "1500");
+        assert_eq!(panel.rows.len(), 4);
     }
 }

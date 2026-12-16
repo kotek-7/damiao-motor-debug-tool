@@ -6,7 +6,7 @@ const HOVER: Color32 = Color32::from_rgb(47, 64, 79);
 const FOCUS: Color32 = Color32::from_rgb(51, 73, 94);
 const BORDER: Color32 = Color32::from_rgb(178, 195, 209);
 const WARNING: Color32 = Color32::from_rgb(255, 215, 133);
-const ERROR: Color32 = Color32::from_rgb(255, 178, 185);
+pub const ERROR: Color32 = Color32::from_rgb(255, 178, 185);
 pub fn configure(style: &mut egui::Style) {
     let v = &mut style.visuals;
     v.panel_fill = PANEL;
