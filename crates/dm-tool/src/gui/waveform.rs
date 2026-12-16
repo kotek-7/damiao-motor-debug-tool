@@ -284,30 +284,29 @@ impl Waveform {
 }
 
 fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
-    use std::{
-        fs::File,
-        io::{BufWriter, Write},
-    };
-    let mut file = BufWriter::new(File::create_new(path)?);
-    writeln!(
-        file,
-        "time_ns,esc_id,master_id,state,position_raw,velocity_raw,torque_raw,mos_c,winding_c"
-    )?;
-    for s in data {
-        let f = s.f;
+    use std::io::{BufWriter, Write};
+    super::save_new(path, |out| {
+        let mut file = BufWriter::new(out);
         writeln!(
             file,
-            "{},{},{},{},{},{},{},{},{}",
-            s.time.as_nanos(),
-            f.motor.esc.as_raw(),
-            f.motor.master.as_raw(),
-            f.state,
-            f.position,
-            f.velocity,
-            f.torque,
-            f.mos_celsius,
-            f.winding_celsius
+            "time_ns,esc_id,master_id,state,position_raw,velocity_raw,torque_raw,mos_c,winding_c"
         )?;
-    }
-    file.flush()
+        for s in data {
+            let f = s.f;
+            writeln!(
+                file,
+                "{},{},{},{},{},{},{},{},{}",
+                s.time.as_nanos(),
+                f.motor.esc.as_raw(),
+                f.motor.master.as_raw(),
+                f.state,
+                f.position,
+                f.velocity,
+                f.torque,
+                f.mos_celsius,
+                f.winding_celsius
+            )?;
+        }
+        file.flush()
+    })
 }

@@ -1,3 +1,4 @@
+mod analyzer;
 mod appearance;
 mod batch;
 mod periodic;
@@ -7,7 +8,7 @@ mod worker;
 use can::{Id, Origin};
 use dm_motor::{Candidate, CurrentBandwidth, Motor, Traffic};
 use eframe::egui::{self, ScrollArea};
-use std::{collections::VecDeque, sync::atomic::Ordering, time::Duration};
+use std::{sync::atomic::Ordering, time::Duration};
 use worker::{Command, Record, ResultEvent, Worker};
 
 pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
@@ -44,9 +45,8 @@ struct App {
     rid: u8,
     edit: String,
     value: Option<(Motor, u8, [u8; 4])>,
-    history: VecDeque<Record>,
+    history: analyzer::Analyzer,
     dropped: usize,
-    evicted: usize,
 }
 
 impl App {
@@ -68,9 +68,8 @@ impl App {
             rid: 14,
             edit: String::new(),
             value: None,
-            history: VecDeque::new(),
+            history: Default::default(),
             dropped: 0,
-            evicted: 0,
         }
     }
     fn connect(&mut self) {
@@ -81,7 +80,15 @@ impl App {
         self.status = "Connecting".into();
     }
     fn close(&mut self, message: String) {
-        self.worker.take();
+        if let Some(mut worker) = self.worker.take() {
+            worker.shutdown();
+            let motors: Vec<_> = self.candidates.iter().map(|c| c.motor).collect();
+            for record in worker.records.try_iter() {
+                self.waveform.observe(&record, &motors);
+                self.history.push(record);
+            }
+            self.dropped = worker.dropped.load(Ordering::Relaxed);
+        }
         self.connected = false;
         self.busy = false;
         self.status = message;
@@ -99,11 +106,7 @@ impl App {
         let motors: Vec<_> = self.candidates.iter().map(|c| c.motor).collect();
         for record in worker.records.try_iter().take(512) {
             self.waveform.observe(&record, &motors);
-            if self.history.len() == 512 {
-                self.history.pop_front();
-                self.evicted += 1;
-            }
-            self.history.push_back(record);
+            self.history.push(record);
         }
         let mut closed = None;
         while let Ok(result) = worker.results.try_recv() {
@@ -371,23 +374,28 @@ impl eframe::App for App {
                     ) {
                         self.submit(command, "Updating transmission");
                     }
-                    ui.heading("CAN traffic");
-                    ui.label(format!(
-                        "{} records · {} dropped · {} evicted",
-                        self.history.len(),
+                    self.history.show(
+                        ui,
+                        self.vcan.as_deref().unwrap_or("simulator"),
                         self.dropped,
-                        self.evicted
-                    ));
-                    // Virtualized rows bound painting even when the bus remains busy.
-                    ScrollArea::both()
-                        .id_salt("traffic")
-                        .max_height(280.)
-                        .show_rows(ui, 20., self.history.len(), |ui, range| {
-                            for index in range {
-                                ui.monospace(record_text(&self.history[index]));
-                            }
-                        });
+                    );
                 });
             });
     }
+}
+
+fn save_new(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
+    write(tmp.as_file_mut())?;
+    tmp.flush()?;
+    tmp.persist_noclobber(path)?;
+    Ok(())
 }

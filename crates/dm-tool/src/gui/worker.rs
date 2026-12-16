@@ -47,6 +47,11 @@ pub(super) struct Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+impl Worker {
+    pub fn shutdown(&mut self) {
         self.closed.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -496,4 +501,73 @@ mod integration_tests {
         ));
         assert!(w.records.try_recv().is_err());
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires DM_VCAN_A with simulate-vcan --distinct-masters running in a separate process"]
+fn vcan_batch_and_periodic_velocity() {
+    use dm_motor::{GainEdit, RowResult};
+    let worker = Worker::open(Some(std::env::var("DM_VCAN_A").unwrap()), false);
+    let next = || worker.results.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(next(), ResultEvent::Connected));
+    worker.commands.send(Command::Discover).unwrap();
+    let ResultEvent::Found(found) = next() else {
+        panic!()
+    };
+    let motor = found
+        .into_iter()
+        .find(|c| c.motor.esc.as_raw() == 17)
+        .unwrap()
+        .motor;
+    worker.commands.send(Command::ReadBatch(motor)).unwrap();
+    let ResultEvent::Batch(_, rows) = next() else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 39);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| matches!(r.result, RowResult::Read(_)))
+            .count(),
+        37
+    );
+    worker
+        .commands
+        .send(Command::WriteBatch(
+            motor,
+            vec![
+                GainEdit::new(24, 2000.).unwrap(),
+                GainEdit::new(25, 5.).unwrap(),
+            ],
+        ))
+        .unwrap();
+    let ResultEvent::Batch(_, rows) = next() else {
+        panic!()
+    };
+    assert!(
+        rows.iter()
+            .all(|r| matches!(r.result, RowResult::Verified { .. }))
+    );
+    worker.commands.send(Command::Enable(motor, true)).unwrap();
+    assert!(matches!(next(),ResultEvent::Streaming(false,s) if s.contains("enabled feedback")));
+    let schedule = Schedule {
+        motor,
+        request: periodic::Request::Velocity(-2.),
+        interval: Duration::from_millis(10),
+        count: Some(3),
+    };
+    worker.commands.send(Command::Stream(schedule)).unwrap();
+    assert!(matches!(next(), ResultEvent::Streaming(true, _)));
+    assert!(matches!(next(),ResultEvent::Streaming(false,s) if s.contains("completed")));
+    let speed = motor.velocity_command(-2., 30.).unwrap();
+    assert_eq!(
+        worker
+            .records
+            .try_iter()
+            .filter(|r| matches!(&r.traffic,Traffic::Submitted(f) if f==&speed))
+            .count(),
+        3
+    );
+    worker.commands.send(Command::Enable(motor, false)).unwrap();
+    assert!(matches!(next(),ResultEvent::Streaming(false,s) if s.contains("disabled feedback")));
 }

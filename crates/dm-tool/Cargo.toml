@@ -8,9 +8,10 @@ license.workspace = true
 [dependencies]
 can.workspace = true
 dm-motor.workspace = true
-eframe = { version = "0.37", optional = true, default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
-
+eframe = { version = "0.37", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui_plot = { version = "0.38", optional = true }
+csv = { version = "1.4", optional = true }
+tempfile = { version = "3", optional = true }
 
 [features]
-gui = ["dep:eframe", "dep:egui_plot"]
+gui = ["dep:eframe", "dep:egui_plot", "dep:csv", "dep:tempfile"]
