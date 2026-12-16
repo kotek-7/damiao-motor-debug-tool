@@ -706,6 +706,13 @@ impl eframe::App for App {
                         }
                         _ => {}
                     }
+                    if let Some(focus) = ui.memory(|memory| memory.focused())
+                        && let Some(response) = ui.ctx().read_response(focus)
+                        && response.gained_focus()
+                        && !ui.clip_rect().contains_rect(response.rect)
+                    {
+                        response.scroll_to_me(None);
+                    }
                 });
             });
     }
