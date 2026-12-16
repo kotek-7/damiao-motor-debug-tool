@@ -9,7 +9,7 @@
 | 調べる内容 | 操作 |
 |---|---|
 | 温度や速度 | **Waveforms → Request status → Start periodic transmission**。波形の点を選ぶと値と受信データを確認できます。 |
-| 設定値 | **Registers → Batch registers → Read 39 registers**。失敗行は **Inspect failed registers**、編集は絞り込みを解除して **Edit gains** を開きます。 |
+| 設定値 | **Registers → Batch registers → Read 39 registers**。失敗した項目は一覧の先頭に表示されます。値の編集は **Edit gains** を開きます。 |
 | 生の応答 | **CAN traffic** で受信行を確認します。再接続前の通信は **Traffic session** で選べます。 |
 
 ログに記録した応答を復号する場合は次のコマンドを実行します。

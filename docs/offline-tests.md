@@ -27,7 +27,7 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact separate_motor_p
 
 `bash scripts/test-orca.sh` は独立したXvfbとD-Busで、探索、失敗行からの復帰、編集、波形、切断をキーボード操作する。Orca、Speech Dispatcher、eSpeak NG、PythonのPyGObject・AT-SPI、xauth、xwininfo、libXtstを使用する。テーマの指定色と人が実際に見聞きする表示・音声は評価条件が異なる。
 
-`bash packaging/build.sh dist/candidates` はdistとnFPMを使用する。`bash packaging/test-distribution.sh dist/candidates` はチェックサムを照合し、UbuntuとFedoraのコンテナでインストール、CLI復号、GUI起動、削除を試す。
+`bash packaging/build.sh dist/candidates` はdist、nFPM、cargo-aboutを使用する。`bash packaging/test-distribution.sh dist/candidates` はチェックサムを照合し、UbuntuとFedoraのコンテナでインストール、CLI復号、GUI起動、削除を試す。
 
 波形CSVの `worker_elapsed_ns` は接続中にアプリがフレームを観測した単調時計の経過時間（ns）。モーター内部やCANコントローラーのタイムスタンプは使用しない。
 
@@ -35,9 +35,9 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact separate_motor_p
 
 従来CANにはトランザクション番号がない。タイムアウト後は、同じ組の返信をその接続中の成功判定に使わない。速度モードを再読できた対象への明示的な無効化は2回送信し、状態が照合できない場合は未確認と報告する。新しい要求の送信後に到着した、以前の成功応答と同一内容の複製は、電文だけでは区別できない。探索でも、同じESC IDとMaster IDを使う2台から同一の応答が返る場合、物理台数は判定できない。
 
-## 残る受入条件
+## 試験の対象外
 
-- 実機が必要な項目は、実バスの速度・FD/BRS・バス占有率、速度指令の周期許容差、負荷下の駆動・停止・温度、再給電後の設定保持、FW別の応答方式。
-- 公式版との比較が必要な項目は、版付きTXTプリセット、キュー初期例の対象ID、任意送信の増分終端、波形の保存書式と時間差ゼロ時の表示。現行のCSVは本ツールの書式。
-- 実画面のドラッグ選択の座標精度、言語切替、実際の描画ピクセル全体のコントラストと人による音声評価は未完了。
-- OSリンクの変更やSLCAN割当には操作単位の認可設計、Windowsの受入にはSDK・基板と配布条件の確認が残る。[設計と対応範囲](implementation-plan.md)
+- 実バスの速度・FD/BRS、速度指令の周期精度、負荷下の駆動・停止・温度、再給電後の設定保持、FWごとの応答方式。確認には実機が必要。
+- ドラッグ選択の座標精度、描画後の画面全体のコントラスト、人が聞いたときの読み上げの分かりやすさ。
+
+波形と通信履歴のCSVは本ツール独自の列構成で、公式ツールの保存形式との互換性はない。未対応の機能は[設計と対応範囲](design.md#未対応の機能と受入条件)を参照。
