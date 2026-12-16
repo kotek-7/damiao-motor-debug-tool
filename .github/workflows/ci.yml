@@ -20,6 +20,7 @@ jobs:
       - run: cargo test --locked --workspace --all-features
       - run: cargo build --locked --workspace --all-features
       - run: python3 packaging/test-release-plan.py
+      - run: python3 packaging/test-release-notes.py
       - name: Offline CLI smoke test
         run: |
           target/debug/dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C'

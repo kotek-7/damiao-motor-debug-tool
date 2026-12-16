@@ -24,6 +24,7 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       version: ${{ steps.plan.outputs.version }}
       sha: ${{ steps.plan.outputs.sha }}
+      previous: ${{ steps.plan.outputs.previous }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,6 +48,8 @@ jobs:
             gh run list --workflow ci.yml --event push --commit "$sha" --json conclusion --jq '.[].conclusion' | grep -qx success
           fi
           latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          [[ -z "$latest" || "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "previous=$latest" >> "$GITHUB_OUTPUT"
           if [[ "$latest" == "v$version" ]]; then
             echo 'mode=prepare' >> "$GITHUB_OUTPUT"
           elif [[ -z "$latest" && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
@@ -73,6 +76,11 @@ jobs:
           persist-credentials: false
       - id: bump
         run: python3 packaging/prepare-release.py
+      - name: Preview release notes
+        if: steps.bump.outputs.version != ''
+        env:
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: python3 packaging/release-notes.py "$GITHUB_REPOSITORY" "$PREVIOUS" HEAD > "$RUNNER_TEMP/release-notes.md"
       - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         if: steps.bump.outputs.version != ''
         id: pr
@@ -101,6 +109,7 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+      PREVIOUS: ${{ needs.plan.outputs.previous }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -123,14 +132,16 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
+          notes="$RUNNER_TEMP/release-notes.md"
+          python3 packaging/release-notes.py "$GITHUB_REPOSITORY" "$PREVIOUS" "$RELEASE_SHA" > "$notes"
           tag="v$VERSION"
           if gh release view "$tag" --json isDraft,targetCommitish > "$RUNNER_TEMP/release.json" 2>/dev/null; then
             jq -e --arg sha "$RELEASE_SHA" '.isDraft and .targetCommitish == $sha' "$RUNNER_TEMP/release.json"
           else
-            gh release create "$tag" --draft --target "$RELEASE_SHA" --title "$tag" --generate-notes
+            gh release create "$tag" --draft --target "$RELEASE_SHA" --title "$tag" --notes-file "$notes"
           fi
           gh release upload "$tag" dist/assets/* --clobber
-          gh release edit "$tag" --draft=false --latest
+          gh release edit "$tag" --notes-file "$notes" --draft=false --latest
   install:
     needs: [plan, publish]
     runs-on: ubuntu-24.04

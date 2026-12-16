@@ -49,6 +49,3 @@ for path in [Path("README.md"), Path("docs/installation.md")]:
         path.write_text(before + heading + install + boundary + after)
 with open(os.environ["GITHUB_OUTPUT"], "a") as out:
     print(f"version={next_version}", file=out)
-Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(
-    f"## v{next_version}\n\n" + "\n".join("- " + line for line in changes) + "\n"
-)
