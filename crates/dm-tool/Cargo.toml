@@ -13,5 +13,10 @@ egui_plot = { version = "0.38", optional = true }
 csv = { version = "1.4", optional = true }
 tempfile = { version = "3", optional = true }
 
+rust_xlsxwriter = { version = "0.106", optional = true, features = ["constant_memory"] }
+
+[dev-dependencies]
+calamine = "0.40"
+
 [features]
-gui = ["dep:eframe", "dep:egui_plot", "dep:csv", "dep:tempfile"]
+gui = ["dep:eframe", "dep:egui_plot", "dep:csv", "dep:tempfile", "dep:rust_xlsxwriter"]

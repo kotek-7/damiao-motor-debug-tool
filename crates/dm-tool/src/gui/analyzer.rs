@@ -9,6 +9,44 @@ use std::{
 };
 
 const LIMIT: usize = 100_000;
+const COLUMNS: [&str; 11] = [
+    "time_ns",
+    "channel",
+    "direction",
+    "id_hex",
+    "id_format",
+    "format",
+    "dlc",
+    "data_length",
+    "brs",
+    "esi",
+    "data_hex",
+];
+fn cells(r: &Record, channel: &str) -> [String; 11] {
+    let (dir, f) = parts(r);
+    let (ext, id) = identifier(f.id());
+    let (brs, esi) = match f.format() {
+        Format::Fd { brs, esi } => (brs, esi),
+        _ => (false, false),
+    };
+    [
+        r.elapsed.as_nanos().to_string(),
+        channel.into(),
+        dir.into(),
+        format!("{id:X}"),
+        if ext {
+            "extended".into()
+        } else {
+            "standard".into()
+        },
+        format(f).into(),
+        f.dlc().to_string(),
+        f.data().len().to_string(),
+        brs.to_string(),
+        esi.to_string(),
+        super::super::hex(f.data()),
+    ]
+}
 fn parts(record: &Record) -> (&'static str, &Frame) {
     match &record.traffic {
         Traffic::Submitted(f) => ("TX request", f),
@@ -72,6 +110,7 @@ pub(super) struct Analyzer {
     path: String,
     status: String,
     counts: [u64; 4],
+    omitted: [bool; 11],
     baseline: [u64; 4],
 }
 impl Analyzer {
@@ -115,42 +154,62 @@ impl Analyzer {
     }
     fn write_csv(&self, out: impl io::Write, channel: &str) -> io::Result<()> {
         let mut w = csv::Writer::from_writer(out);
-        w.write_record([
-            "time_ns",
-            "channel",
-            "direction",
-            "id_hex",
-            "id_format",
-            "format",
-            "dlc",
-            "data_length",
-            "brs",
-            "esi",
-            "data_hex",
-        ])?;
+        w.write_record(
+            COLUMNS
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.omitted[*i])
+                .map(|(_, v)| v),
+        )?;
         for &n in &self.visible {
-            let r = self.record(n);
-            let (dir, f) = parts(r);
-            let (ext, id) = identifier(f.id());
-            let (brs, esi) = match f.format() {
-                Format::Fd { brs, esi } => (brs, esi),
-                _ => (false, false),
-            };
-            w.serialize((
-                r.elapsed.as_nanos().to_string(),
-                channel,
-                dir,
-                format!("{id:X}"),
-                if ext { "extended" } else { "standard" },
-                format(f),
-                f.dlc(),
-                f.data().len(),
-                brs,
-                esi,
-                super::super::hex(f.data()),
-            ))?;
+            w.write_record(
+                cells(self.record(n), channel)
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| !self.omitted[*i])
+                    .map(|(_, v)| v),
+            )?;
         }
         w.flush()
+    }
+    fn export(&self, path: &Path, channel: &str) -> io::Result<()> {
+        if self.omitted.iter().all(|v| *v) {
+            return Err(io::Error::other("choose at least one column"));
+        }
+        super::save_new(path, |out| {
+            if path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("xlsx"))
+            {
+                let mut book = rust_xlsxwriter::Workbook::new();
+                let sheet = book
+                    .add_worksheet_with_constant_memory()
+                    .map_err(io::Error::other)?;
+                let columns: Vec<_> = (0..COLUMNS.len()).filter(|i| !self.omitted[*i]).collect();
+                for (col, &index) in columns.iter().enumerate() {
+                    sheet
+                        .write_string(0, col as u16, COLUMNS[index])
+                        .map_err(io::Error::other)?;
+                }
+                for (row, &seq) in self.visible.iter().enumerate() {
+                    let fields = cells(self.record(seq), channel);
+                    for (col, &index) in columns.iter().enumerate() {
+                        // Keep exact timestamps, leading zeros and identifiers as text.
+                        sheet
+                            .write_string(row as u32 + 1, col as u16, &fields[index])
+                            .map_err(io::Error::other)?;
+                    }
+                }
+                book.save_to_writer(out).map_err(io::Error::other)
+            } else if path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+            {
+                self.write_csv(out, channel)
+            } else {
+                Err(io::Error::other("choose .csv or .xlsx"))
+            }
+        })
     }
     pub fn show(&mut self, ui: &mut egui::Ui, channel: &str, dropped: usize) {
         ui.heading("CAN traffic");
@@ -221,20 +280,26 @@ impl Analyzer {
                         .join("\n"),
                 );
             }
-            let l = ui.label("Traffic CSV path");
+            ui.collapsing("Export columns", |ui| {
+                for (name, omit) in COLUMNS.iter().zip(&mut self.omitted) {
+                    let mut included = !*omit;
+                    ui.checkbox(&mut included, *name);
+                    *omit = !included;
+                }
+            });
+            let l = ui.label("Traffic CSV or XLSX path");
             ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
             if ui
                 .add_enabled(
-                    !self.path.is_empty(),
+                    !self.path.is_empty() && self.omitted.iter().any(|v| !*v),
                     egui::Button::new("Export filtered traffic"),
                 )
                 .clicked()
             {
-                self.status =
-                    match super::save_new(Path::new(&self.path), |w| self.write_csv(w, channel)) {
-                        Ok(()) => format!("Exported {} records", self.visible.len()),
-                        Err(e) => format!("Export failed: {e}"),
-                    };
+                self.status = match self.export(Path::new(&self.path), channel) {
+                    Ok(()) => format!("Exported {} records", self.visible.len()),
+                    Err(e) => format!("Export failed: {e}"),
+                };
             }
             if !self.status.is_empty() {
                 ui.label(&self.status);
@@ -280,6 +345,39 @@ mod tests {
             elapsed: Duration::from_millis(1),
             traffic: Traffic::Submitted(frame),
         }
+    }
+    #[test]
+    fn spreadsheet_selected_columns_round_trip_without_formula_conversion() {
+        use calamine::{Reader, open_workbook_auto};
+        let mut a = Analyzer::default();
+        a.push(record(Frame::classic(StandardId::MAX, &[0, 1]).unwrap()));
+        a.push(record(Frame::remote(StandardId::MAX, 8).unwrap()));
+        a.omitted.fill(true);
+        for i in [1, 5, 10] {
+            a.omitted[i] = false;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("traffic.xlsx");
+        a.export(&path, "=1+2").unwrap();
+        assert!(a.export(&path, "other").is_err());
+        let mut book = open_workbook_auto(path).unwrap();
+        let values = book.worksheet_range_at(0).unwrap().unwrap();
+        let rows: Vec<Vec<_>> = values
+            .rows()
+            .map(|r| r.iter().map(ToString::to_string).collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ["channel", "format", "data_hex"],
+                ["=1+2", "Classic", "0001"],
+                ["=1+2", "RTR", ""]
+            ]
+        );
+        let sheet = book.sheet_names()[0].clone();
+        assert!(book.worksheet_formula(&sheet).unwrap().is_empty());
+        a.omitted.fill(true);
+        assert!(a.export(&dir.path().join("empty.csv"), "x").is_err());
     }
     #[test]
     fn filter_export_and_eviction_keep_order_and_rtr_semantics() {
