@@ -7,6 +7,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tar xf "$assets"/*.tar.gz --strip-components=1 -C "$work"
 bash packaging/check-notices.sh "$work/THIRD-PARTY.txt"
+grep -Fx "./dm-tool gui" "$work/README.md"
 test -f "$work/docs/vcan.md"
 test ! -e "$work/docs/implementation-plan.md"
 (cd "$work" && ./dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C')
@@ -19,6 +20,7 @@ for image in ubuntu:24.04 fedora:44; do
             dnf install -y /pkg/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth xwininfo mesa-dri-drivers mesa-libGL mesa-libEGL
         fi
         bash /test/check-notices.sh /usr/share/licenses/dm-tool/THIRD-PARTY.txt
+        grep -Fx "dm-tool gui" /usr/share/dm-tool/README.md
         dm-tool feedback 002 1101234567892A35 011:002 | grep -F "MOS 42 °C winding 53 °C"
         bash /test/test-window.sh
         if command -v apt-get >/dev/null; then apt-get remove -y dm-tool; else dnf remove -y dm-tool; fi

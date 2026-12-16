@@ -13,7 +13,7 @@ contents:
     dst: /usr/bin/dm-tool
   - src: LICENSE
     dst: /usr/share/licenses/dm-tool/LICENSE
-  - src: README.md
+  - src: dist/stage/system-manual.md
     dst: /usr/share/dm-tool/README.md
   - src: dist/stage/THIRD-PARTY.txt
     dst: /usr/share/licenses/dm-tool/THIRD-PARTY.txt
@@ -25,6 +25,6 @@ contents:
     dst: /usr/share/dm-tool/docs/images/gui-waveforms.png
 overrides:
   deb:
-    depends: [libc6 (>= 2.39), libgcc-s1, libegl1, libgl1, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, iproute2]
+    depends: [libc6 (>= 2.39), libgcc-s1, libegl1, libgl1, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, iproute2, xdg-utils]
   rpm:
-    depends: [glibc >= 2.39, libgcc, libglvnd-egl, libglvnd-glx, libwayland-client, libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, iproute]
+    depends: [glibc >= 2.39, libgcc, libglvnd-egl, libglvnd-glx, libwayland-client, libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, iproute, xdg-utils]

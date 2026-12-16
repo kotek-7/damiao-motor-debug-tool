@@ -7,6 +7,9 @@ assets=${1:-dist/assets/$VERSION}
 rm -rf -- dist/stage/docs
 mkdir -p dist/stage/docs/images "$assets"
 cp docs/installation.md docs/vcan.md dist/stage/docs/
+# The archive runs in place. System packages put the executable on PATH.
+sed 's|@command@|./dm-tool|g' packaging/manual.md.in > dist/stage/README.md
+sed 's|@command@|dm-tool|g' packaging/manual.md.in > dist/stage/system-manual.md
 cp docs/images/gui-waveforms.png dist/stage/docs/images/
 python3 packaging/third-party.py dist/stage/THIRD-PARTY.txt
 bash packaging/check-notices.sh dist/stage/THIRD-PARTY.txt

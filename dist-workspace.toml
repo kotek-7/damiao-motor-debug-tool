@@ -10,4 +10,4 @@ unix-archive = ".tar.gz"
 checksum = "sha256"
 source-tarball = false
 auto-includes = false
-include = ["README.md", "LICENSE", "dist/stage/THIRD-PARTY.txt", "dist/stage/docs"]
+include = ["dist/stage/README.md", "LICENSE", "dist/stage/THIRD-PARTY.txt", "dist/stage/docs"]
