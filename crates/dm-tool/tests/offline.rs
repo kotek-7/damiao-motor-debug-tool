@@ -34,3 +34,19 @@ fn rejects_invalid_input_and_unmatched_captures() {
         assert!(!result.stderr.is_empty());
     }
 }
+
+#[test]
+fn signed_hex_and_invalid_capture_never_print_a_valid_preview() {
+    for (esc, rid, data) in [
+        ("+11", "0e", "1100330e00000000"),
+        ("11", "+e", "1100330e00000000"),
+        ("11", "0e", "xx"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dm-tool"))
+            .args(["read-register", esc, "2", rid, "2", data])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "accepted {esc} {rid} {data}");
+        assert!(out.stdout.is_empty());
+    }
+}

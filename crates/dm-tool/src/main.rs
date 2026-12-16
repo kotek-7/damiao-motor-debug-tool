@@ -11,9 +11,16 @@ fn digits(s: &str) -> &str {
         .unwrap_or(s)
 }
 
+fn hex_number(s: &str) -> Option<u16> {
+    let digits = digits(s);
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(digits, 16).ok()
+}
+
 fn id(s: &str) -> Result<StandardId, String> {
-    u16::from_str_radix(digits(s), 16)
-        .ok()
+    hex_number(s)
         .and_then(StandardId::new)
         .ok_or_else(|| format!("invalid standard CAN ID: {s}"))
 }
@@ -32,15 +39,16 @@ fn inspect(args: &[String]) -> Result<(), String> {
     let read = RegisterRead {
         esc: id(esc)?,
         master: id(master)?,
-        rid: u8::from_str_radix(digits(rid), 16).map_err(|_| format!("invalid RID: {rid}"))?,
+        rid: hex_number(rid)
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(|| format!("invalid RID: {rid}"))?,
     };
     let request = read.request();
     let id_number = match request.id() {
         Id::Standard(id) => u32::from(id.as_raw()),
         Id::Extended(id) => id.as_raw(),
     };
-    println!("request {id_number:03X}#{}", hex(request.data()));
-    if let [rx_id, raw] = rx {
+    let value = if let [rx_id, raw] = rx {
         let raw = digits(raw);
         if raw.len() > 16
             || !raw.len().is_multiple_of(2)
@@ -56,6 +64,12 @@ fn inspect(args: &[String]) -> Result<(), String> {
         let value = read
             .reply_value(&frame)
             .ok_or("capture does not match this register read")?;
+        Some(value)
+    } else {
+        None
+    };
+    println!("request {id_number:03X}#{}", hex(request.data()));
+    if let Some(value) = value {
         println!("value {}", hex(&value));
     }
     Ok(())
