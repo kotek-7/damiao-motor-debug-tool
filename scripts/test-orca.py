@@ -1,0 +1,144 @@
+import ctypes as C
+import os
+import re
+import subprocess
+import time
+
+import gi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, GLib
+
+x = C.CDLL("libX11.so.6")
+xt = C.CDLL("libXtst.so.6")
+x.XOpenDisplay.argtypes = [C.c_char_p]
+x.XOpenDisplay.restype = C.c_void_p
+d = x.XOpenDisplay(None)
+x.XKeysymToKeycode.argtypes = [C.c_void_p, C.c_ulong]
+x.XStringToKeysym.argtypes = [C.c_char_p]
+x.XStringToKeysym.restype = C.c_ulong
+xt.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
+x.XFlush.argtypes = [C.c_void_p]
+
+
+def key(name, down=None):
+    code = x.XKeysymToKeycode(d, x.XStringToKeysym(name.encode()))
+    for state in [1, 0] if down is None else [down]:
+        xt.XTestFakeKeyEvent(d, code, state, 0)
+    x.XFlush(d)
+    time.sleep(0.12)
+
+
+def tree():
+    names = []
+
+    def walk(a):
+        if a is None:
+            return
+        name = a.get_name() or ""
+        names.append(
+            (
+                a.get_role_name(),
+                name,
+                a.get_state_set().contains(Atspi.StateType.FOCUSED),
+                a,
+            )
+        )
+        for i in range(a.get_child_count()):
+            walk(a.get_child_at_index(i))
+
+    try:
+        walk(Atspi.get_desktop(0))
+    except GLib.Error:
+        pass
+    return names
+
+
+def wait(name):
+    until = time.monotonic() + 8
+    while time.monotonic() < until:
+        rows = tree()
+        if any(n == name for _, n, _, _ in rows):
+            return
+        time.sleep(0.1)
+    raise AssertionError(("no label", name, [(r, n) for r, n, _, _ in rows][:50]))
+
+
+def tab(name, activate=True):
+    for i in range(120):
+        if any(n == name and f for _, n, f, _ in tree()):
+            if activate:
+                key("Return")
+            return
+        key("Tab")
+    raise AssertionError(("no tab focus", name, [(r, n) for r, n, f, _ in tree() if f]))
+
+
+Atspi.init()
+app = subprocess.Popen([os.environ["DM_UI_BIN"], "gui"])
+try:
+    wait("Connect")
+    windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
+    print(windows, flush=True)
+    win = int(re.search(r'(0x[0-9a-f]+) "DAMIAO Motor Debug Tool"', windows)[1], 16)
+    x.XSetInputFocus.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_ulong]
+    x.XResizeWindow.argtypes = [C.c_void_p, C.c_ulong, C.c_uint, C.c_uint]
+    x.XResizeWindow(d, win, 650, 850)
+    x.XSetInputFocus(d, win, 2, 0)
+    x.XFlush(d)
+    time.sleep(0.2)
+    tab("Connect")
+    wait("Connected")
+    tab("Raw CAN queue")
+    tab("Append row")
+    tab("Send queue")
+    wait("Queue completed")
+    tab("Stop and disconnect")
+    wait("Disconnected by operator")
+    tab("Separate simulated master IDs")
+    tab("Connect")
+    wait("Connected")
+    tab("Discover")
+    wait("Discovery complete: 2 candidates")
+    tab("ESC 011 · Master 003")
+    tab("Batch registers")
+    tab("Read 39 registers")
+    wait("ESC 011 batch: 37 complete, 2 failed, 0 skipped")
+
+    def edit(label, value):
+        tab(label, False)
+        key("Control_L", 1)
+        key("a")
+        key("Control_L", 0)
+        for c in value:
+            key(c)
+
+    edit("I_BW · current 1200", "1500")
+    edit("KP_ASR · current 1", "4")
+    tab("Write and verify 2 changes")
+    wait("ESC 011 batch: 2 complete, 0 failed, 0 skipped")
+    tab("Batch registers")
+    tab("Periodic transmission and waveforms")
+    tab("Start periodic transmission")
+    wait("Periodic count completed")
+    wait("ESC 011 · Master 003 · 10 samples · 0 evicted")
+    tab("Velocity command")
+    tab("Enable velocity mode motor")
+    wait("ESC 011 enabled feedback observed")
+    edit("Velocity (rad/s)", "2")
+    tab("Start periodic transmission")
+    wait("Periodic count completed")
+    tab("Disable motor")
+    wait("ESC 011 disabled feedback observed")
+    tab("Previous sample")
+    tab("Next sample")
+    tab("Stop and disconnect")
+    wait("Disconnected by operator")
+    time.sleep(1.4)
+    print(
+        "keyboard bulk edits + periodic velocity + waveform inspection + explicit disable passed",
+        flush=True,
+    )
+finally:
+    app.terminate()
+    app.wait(timeout=8)
