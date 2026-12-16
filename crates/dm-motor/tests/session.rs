@@ -128,6 +128,12 @@ fn scan_bounds_duplicates_collisions_and_conflicting_rate() {
         scan.observe(&reply(motor(esc, master), rid, rate, Origin::Bus).frame);
     }
     assert_eq!(scan.candidates().len(), 2);
+    assert!(!scan.is_unique_target(motor(17, 2)));
+    assert!(!scan.is_unique_target(motor(17, 3)));
+    let mut clean = Discovery::default();
+    clean.observe(&reply(motor(17, 2), 35, 1, Origin::Bus).frame);
+    assert!(clean.is_unique_target(motor(17, 2)));
+    assert!(!clean.is_unique_target(motor(17, 3)));
     assert!(scan.candidates()[0].conflicting_rate);
     assert_eq!(scan.candidates()[1].motor, motor(17, 3));
 }

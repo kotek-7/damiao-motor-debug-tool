@@ -11,21 +11,30 @@ pub struct RegisterRead {
 
 impl RegisterRead {
     pub fn request(&self) -> Frame {
+        self.command(0x33, [0; 4])
+    }
+
+    fn command(&self, op: u8, value: [u8; 4]) -> Frame {
         let [lo, hi] = self.esc.as_raw().to_le_bytes();
-        Frame::classic(StandardId::MAX, &[lo, hi, 0x33, self.rid, 0, 0, 0, 0])
+        let [a, b, c, d] = value;
+        Frame::classic(StandardId::MAX, &[lo, hi, op, self.rid, a, b, c, d])
             .expect("fixed eight-byte register request")
     }
 
     /// Match an incoming data frame on this motor's channel. The caller owns
     /// direction, channel, and timing. The four value bytes retain wire order.
     pub fn reply_value(&self, frame: &Frame) -> Option<[u8; 4]> {
+        self.match_reply(frame, 0x33)
+    }
+
+    fn match_reply(&self, frame: &Frame, op: u8) -> Option<[u8; 4]> {
         if frame.id() != Id::Standard(self.master) || frame.format() != Format::Classic {
             return None;
         }
-        let [lo, hi, 0x33, rid, a, b, c, d] = *frame.data() else {
+        let [lo, hi, actual_op, rid, a, b, c, d] = *frame.data() else {
             return None;
         };
-        (u16::from_le_bytes([lo, hi]) == self.esc.as_raw() && rid == self.rid)
+        (actual_op == op && u16::from_le_bytes([lo, hi]) == self.esc.as_raw() && rid == self.rid)
             .then_some([a, b, c, d])
     }
 }
@@ -50,3 +59,6 @@ impl Motor {
         }
     }
 }
+
+mod bandwidth;
+pub use bandwidth::{CurrentBandwidth, VerificationError};

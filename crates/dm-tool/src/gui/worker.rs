@@ -1,6 +1,6 @@
 use crate::simulator::Simulator;
-use can::{Channel, Origin, TransportError};
-use dm_motor::{Candidate, Controller, Discovery, Motor, Traffic};
+use can::{Channel, Frame, Reception, TransportError};
+use dm_motor::{Candidate, Controller, CurrentBandwidth, Discovery, Motor, Traffic};
 use std::{
     sync::{
         Arc,
@@ -14,11 +14,13 @@ use std::{
 pub(super) enum Command {
     Discover,
     Read(Motor, u8),
+    SetBandwidth(Motor, CurrentBandwidth),
 }
 pub(super) enum ResultEvent {
     Connected,
     Found(Vec<Candidate>),
     Value(Motor, u8, [u8; 4]),
+    Verified(Motor, [u8; 4], CurrentBandwidth),
     Failed(String),
     Closed(String),
 }
@@ -110,7 +112,7 @@ fn run<C: Channel>(
         }
         match commands.try_recv() {
             Ok(Command::Discover) => break,
-            Ok(Command::Read(..)) => {
+            Ok(Command::Read(..) | Command::SetBandwidth(..)) => {
                 let _ = results.send(ResultEvent::Failed("discover motors first".into()));
             }
             Err(TryRecvError::Disconnected) => return Ok(()),
@@ -122,30 +124,8 @@ fn run<C: Channel>(
             Err(e) => return Err(e),
         }
     }
-    let mut scan = Discovery::default();
-    for (esc, req) in Discovery::requests().enumerate() {
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        channel.send(&req, until(TICK))?;
-        log(Traffic::Submitted(req));
-        collect(
-            &mut channel,
-            &mut scan,
-            esc,
-            until(Duration::from_millis(2)),
-            stop,
-            &mut log,
-        )?;
-    }
-    collect(
-        &mut channel,
-        &mut scan,
-        127,
-        until(Duration::from_millis(500)),
-        stop,
-        &mut log,
-    )?;
+    let mut channel = WhileConnected { channel, stop };
+    let scan = Discovery::scan(&mut channel, true, &mut log)?;
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -157,7 +137,7 @@ fn run<C: Channel>(
         }
         match commands.try_recv() {
             Ok(Command::Read(motor, rid)) => {
-                if !matches!(rid, 14 | 36)
+                if !matches!(rid, 14 | 24 | 36)
                     || !scan
                         .candidates()
                         .iter()
@@ -178,6 +158,22 @@ fn run<C: Channel>(
                     };
                 let _ = results.send(event);
             }
+            Ok(Command::SetBandwidth(motor, value)) => {
+                let event = if !scan.is_unique_target(motor) {
+                    ResultEvent::Failed("conflicting scan results for the write address".into())
+                } else {
+                    match reader.set_current_bandwidth(
+                        motor,
+                        value,
+                        until(Duration::from_millis(600)),
+                        &mut log,
+                    ) {
+                        Ok(previous) => ResultEvent::Verified(motor, previous, value),
+                        Err(e) => ResultEvent::Failed(e.to_string()),
+                    }
+                };
+                let _ = results.send(event);
+            }
             Ok(Command::Discover) => {
                 let _ = results.send(ResultEvent::Failed("reconnect to start a new scan".into()));
             }
@@ -191,33 +187,37 @@ fn run<C: Channel>(
     }
 }
 
-fn collect(
-    channel: &mut impl Channel,
-    scan: &mut Discovery,
-    last_probe: usize,
-    deadline: Instant,
-    stop: &AtomicBool,
-    log: &mut impl FnMut(Traffic),
-) -> Result<(), TransportError> {
-    while Instant::now() < deadline && !stop.load(Ordering::Acquire) {
-        match channel.receive(deadline.min(until(TICK))) {
-            Ok(rx) => {
-                if rx.origin != Origin::OwnEcho
-                    && rx
-                        .frame
-                        .data()
-                        .first()
-                        .is_some_and(|&esc| usize::from(esc) <= last_probe)
-                {
-                    scan.observe(&rx.frame);
-                }
-                log(Traffic::Received(rx));
-            }
-            Err(TransportError::Timeout) => {}
-            Err(e) => return Err(e),
+struct WhileConnected<'a, C> {
+    channel: C,
+    stop: &'a AtomicBool,
+}
+impl<C: Channel> WhileConnected<'_, C> {
+    fn check(&self) -> Result<(), TransportError> {
+        if self.stop.load(Ordering::Acquire) {
+            Err(TransportError::Disconnected)
+        } else {
+            Ok(())
         }
     }
-    Ok(())
+}
+impl<C: Channel> Channel for WhileConnected<'_, C> {
+    fn try_receive(&mut self) -> Result<Option<Reception>, TransportError> {
+        self.check()?;
+        self.channel.try_receive()
+    }
+    fn send(&mut self, f: &Frame, deadline: Instant) -> Result<(), TransportError> {
+        self.check()?;
+        self.channel.send(f, deadline)
+    }
+    fn receive(&mut self, deadline: Instant) -> Result<Reception, TransportError> {
+        loop {
+            self.check()?;
+            match self.channel.receive(deadline.min(until(TICK))) {
+                Err(TransportError::Timeout) if Instant::now() < deadline => continue,
+                result => return result,
+            }
+        }
+    }
 }
 
 #[cfg(test)]

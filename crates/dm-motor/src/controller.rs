@@ -12,15 +12,16 @@ pub enum Traffic {
 pub enum ReadError {
     Transport(TransportError),
     UnresolvedPreviousRead,
+    UnresolvedPreviousWrite,
 }
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport(e) => e.fmt(f),
-            Self::UnresolvedPreviousRead => {
-                f.write_str("previous read timed out; identical replies cannot be correlated")
-            }
+            Self::UnresolvedPreviousRead | Self::UnresolvedPreviousWrite => f.write_str(
+                "previous register operation is unresolved; identical replies cannot be correlated",
+            ),
         }
     }
 }
@@ -36,7 +37,7 @@ impl From<TransportError> for ReadError {
 pub struct Controller<C> {
     channel: C,
     accept_local_peer: bool,
-    unresolved: HashSet<(u16, u16, u8)>,
+    unresolved: HashSet<(u16, u16, u8, u8)>,
     disconnected: bool,
 }
 
@@ -74,14 +75,29 @@ impl<C: Channel> Controller<C> {
         &mut self,
         read: RegisterRead,
         deadline: Instant,
+        trace: impl FnMut(Traffic),
+    ) -> Result<[u8; 4], ReadError> {
+        self.exchange(read, 0x33, [0; 4], deadline, trace)
+    }
+
+    pub(crate) fn exchange(
+        &mut self,
+        read: RegisterRead,
+        op: u8,
+        payload: [u8; 4],
+        deadline: Instant,
         mut trace: impl FnMut(Traffic),
     ) -> Result<[u8; 4], ReadError> {
-        let key = (read.master.as_raw(), read.esc.as_raw(), read.rid);
+        let key = (read.master.as_raw(), read.esc.as_raw(), read.rid, op);
         if self.disconnected {
             return Err(TransportError::Disconnected.into());
         }
         if self.unresolved.contains(&key) {
-            return Err(ReadError::UnresolvedPreviousRead);
+            return Err(if op == 0x33 {
+                ReadError::UnresolvedPreviousRead
+            } else {
+                ReadError::UnresolvedPreviousWrite
+            });
         }
         if Instant::now() >= deadline {
             return Err(TransportError::Timeout.into());
@@ -101,7 +117,7 @@ impl<C: Channel> Controller<C> {
                 }
             }
         }
-        let frame = read.request();
+        let frame = read.command(op, payload);
         if let Err(error) = self.channel.send(&frame, deadline) {
             self.disconnected = matches!(error, TransportError::Disconnected);
             return Err(error.into());
@@ -122,7 +138,7 @@ impl<C: Channel> Controller<C> {
             };
             let eligible = rx.origin == Origin::Bus
                 || (self.accept_local_peer && rx.origin == Origin::LocalPeer);
-            let value = eligible.then(|| read.reply_value(&rx.frame)).flatten();
+            let value = eligible.then(|| read.match_reply(&rx.frame, op)).flatten();
             let arrived = Instant::now();
             trace(Traffic::Received(rx));
             if arrived >= deadline {

@@ -1,7 +1,7 @@
 mod worker;
 
 use can::{Id, Origin};
-use dm_motor::{Candidate, Motor, Traffic};
+use dm_motor::{Candidate, CurrentBandwidth, Motor, Traffic};
 use eframe::egui::{self, FontId, ScrollArea, TextStyle};
 use std::{collections::VecDeque, sync::atomic::Ordering, time::Duration};
 use worker::{Command, Record, ResultEvent, Worker};
@@ -51,6 +51,7 @@ struct App {
     candidates: Vec<Candidate>,
     selected: Option<Motor>,
     rid: u8,
+    edit: String,
     value: Option<(Motor, u8, [u8; 4])>,
     history: VecDeque<Record>,
     dropped: usize,
@@ -69,6 +70,7 @@ impl App {
             candidates: vec![],
             selected: None,
             rid: 14,
+            edit: String::new(),
             value: None,
             history: VecDeque::new(),
             dropped: 0,
@@ -117,10 +119,21 @@ impl App {
                 }
                 ResultEvent::Value(m, r, v) => {
                     self.value = Some((m, r, v));
+                    if r == CurrentBandwidth::RID {
+                        self.edit = f32::from_le_bytes(v).to_string();
+                    }
                     self.status = "Read complete".into();
                 }
+                ResultEvent::Verified(m, previous, bandwidth) => {
+                    self.value = Some((m, CurrentBandwidth::RID, bandwidth.value().to_le_bytes()));
+                    self.status = format!(
+                        "I_BW {} → {} · readback verified",
+                        f32::from_le_bytes(previous),
+                        bandwidth.value()
+                    );
+                }
                 ResultEvent::Failed(message) => {
-                    self.status = format!("Read failed: {message}");
+                    self.status = format!("Failed: {message}");
                 }
                 ResultEvent::Closed(message) => closed = Some(message),
             }
@@ -213,7 +226,7 @@ impl eframe::App for App {
                     }
                     if self.scanned && self.connected {
                         ui.separator();
-                        ui.heading("Register read");
+                        ui.heading("Registers");
                         let previous = (self.selected, self.rid);
                         ui.add_enabled_ui(!self.busy, |ui| {
                             for c in &self.candidates {
@@ -232,6 +245,11 @@ impl eframe::App for App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.radio_value(&mut self.rid, 14, "Firmware · RID 0E");
                                 ui.radio_value(&mut self.rid, 36, "Subversion · RID 24");
+                                ui.radio_value(
+                                    &mut self.rid,
+                                    CurrentBandwidth::RID,
+                                    "I_BW · RID 18",
+                                );
                             });
                             if ui
                                 .add_enabled(
@@ -256,6 +274,45 @@ impl eframe::App for App {
                             && r == self.rid
                         {
                             ui.monospace(format!("Value (wire order)  {}", super::hex(&v)));
+                            if r == CurrentBandwidth::RID {
+                                let current = f32::from_le_bytes(v);
+                                ui.label(format!("Current I_BW  {current}"));
+                                let label = ui.label("New I_BW (100–10000)");
+                                ui.text_edit_singleline(&mut self.edit)
+                                    .labelled_by(label.id);
+                                let edited = self
+                                    .edit
+                                    .parse::<f32>()
+                                    .ok()
+                                    .and_then(CurrentBandwidth::new);
+                                let unique = self
+                                    .candidates
+                                    .iter()
+                                    .filter(|c| c.motor.esc == m.esc)
+                                    .count()
+                                    == 1;
+                                if !unique {
+                                    ui.label("Conflicting replies for this ESC ID.");
+                                }
+                                if edited.is_none() {
+                                    ui.label("Enter a finite number from 100 to 10000.");
+                                }
+                                if ui
+                                    .add_enabled(
+                                        unique
+                                            && CurrentBandwidth::new(current).is_some()
+                                            && edited.is_some_and(|v| v.value() != current),
+                                        egui::Button::new("Write and verify"),
+                                    )
+                                    .clicked()
+                                    && let Some(value) = edited
+                                {
+                                    self.submit(
+                                        Command::SetBandwidth(m, value),
+                                        "Checking write echo and readback",
+                                    );
+                                }
+                            }
                         }
                     }
                     ui.separator();

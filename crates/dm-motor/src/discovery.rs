@@ -1,5 +1,7 @@
-use crate::Motor;
+use crate::{Motor, Traffic};
+use can::{Channel, Origin, TransportError};
 use can::{Format, Frame, Id, StandardId};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -51,6 +53,81 @@ impl Discovery {
                 conflicting_rate: false,
             });
         }
+    }
+
+    /// The write address is the ESC ID alone. Two master IDs for one ESC ID
+    /// are two candidates for the same write even if their replies differ.
+    pub fn is_unique_target(&self, motor: Motor) -> bool {
+        let mut matches = self.candidates.iter().filter(|c| c.motor.esc == motor.esc);
+        matches
+            .next()
+            .is_some_and(|c| c.motor == motor && !c.conflicting_rate)
+            && matches.next().is_none()
+    }
+
+    /// DMTool legacy scan: 128 probes paced 2 ms apart, then a 500 ms
+    /// collection window. Continue recording unrelated and echoed traffic.
+    pub fn scan(
+        channel: &mut impl Channel,
+        simulated: bool,
+        mut log: impl FnMut(Traffic),
+    ) -> Result<Self, TransportError> {
+        let drain_deadline = Instant::now() + Duration::from_millis(200);
+        while let Some(rx) = channel.try_receive()? {
+            log(Traffic::Received(rx));
+            if Instant::now() >= drain_deadline {
+                return Err(TransportError::Timeout);
+            }
+        }
+        let mut scan = Self::default();
+        for (esc, req) in Self::requests().enumerate() {
+            channel.send(&req, Instant::now() + Duration::from_millis(200))?;
+            log(Traffic::Submitted(req));
+            scan.collect_until(
+                channel,
+                simulated,
+                esc,
+                Instant::now() + Duration::from_millis(2),
+                &mut log,
+            )?;
+        }
+        scan.collect_until(
+            channel,
+            simulated,
+            127,
+            Instant::now() + Duration::from_millis(500),
+            &mut log,
+        )?;
+        Ok(scan)
+    }
+
+    fn collect_until(
+        &mut self,
+        channel: &mut impl Channel,
+        simulated: bool,
+        last_probe: usize,
+        deadline: Instant,
+        log: &mut impl FnMut(Traffic),
+    ) -> Result<(), TransportError> {
+        while Instant::now() < deadline {
+            match channel.receive(deadline) {
+                Ok(rx) => {
+                    if (rx.origin == Origin::Bus || simulated && rx.origin == Origin::LocalPeer)
+                        && rx
+                            .frame
+                            .data()
+                            .first()
+                            .is_some_and(|&esc| usize::from(esc) <= last_probe)
+                    {
+                        self.observe(&rx.frame);
+                    }
+                    log(Traffic::Received(rx));
+                }
+                Err(TransportError::Timeout) => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     pub fn candidates(&self) -> &[Candidate] {

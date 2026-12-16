@@ -43,6 +43,28 @@ fn separate_motor_process_and_isolated_reader() {
             format!("value {expected}\n")
         );
     }
+    let changed = Command::new(bin)
+        .args(["set-bandwidth-vcan", &a, "01", "02", "2000"])
+        .output()
+        .unwrap();
+    assert!(changed.status.success(), "{:?}", changed.stderr);
+    assert_eq!(changed.stdout, b"I_BW 1000 -> 2000 (readback verified)\n");
+    for (esc, expected) in [("01", 2000f32), ("11", 1200f32)] {
+        let read = Command::new(bin)
+            .args(["read-vcan", &a, esc, "2", "18"])
+            .output()
+            .unwrap();
+        assert!(read.status.success());
+        let hex: String = expected
+            .to_le_bytes()
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        assert_eq!(
+            String::from_utf8(read.stdout).unwrap(),
+            format!("value {hex}\n")
+        );
+    }
     for (bus, esc, master, rid) in [
         (&b, "01", "2", "E"),
         (&a, "01", "3", "E"),

@@ -7,7 +7,7 @@ use can::{Frame, Id, StandardId};
 use dm_motor::RegisterRead;
 use std::{env, process::ExitCode};
 
-const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool interfaces (Linux)\n       dm-tool simulate-vcan <vcan-interface>\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nAll values are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
+const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool interfaces (Linux)\n       dm-tool simulate-vcan <vcan-interface>\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool set-bandwidth-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <decimal I_BW>\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nIDs, RID and payload bytes are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
 
 fn digits(s: &str) -> &str {
     s.strip_prefix("0x")
@@ -48,6 +48,37 @@ fn inspect(args: &[String]) -> Result<(), String> {
     match args {
         [cmd, name] if cmd == "simulate-vcan" => {
             return simulator::serve(name).map_err(|e| e.to_string());
+        }
+        [cmd, name, esc, master, input] if cmd == "set-bandwidth-vcan" => {
+            let motor = dm_motor::Motor {
+                esc: id(esc)?,
+                master: id(master)?,
+            };
+            let bandwidth = input
+                .parse::<f32>()
+                .ok()
+                .and_then(dm_motor::CurrentBandwidth::new)
+                .ok_or("I_BW must be a finite decimal value from 100 to 10000")?;
+            let mut bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
+            let scan =
+                dm_motor::Discovery::scan(&mut bus, true, |_| {}).map_err(|e| e.to_string())?;
+            if !scan.is_unique_target(motor) {
+                return Err("write address is absent or ambiguous".into());
+            }
+            let previous = dm_motor::Controller::simulated(bus)
+                .set_current_bandwidth(
+                    motor,
+                    bandwidth,
+                    std::time::Instant::now() + std::time::Duration::from_millis(600),
+                    |_| {},
+                )
+                .map_err(|e| e.to_string())?;
+            println!(
+                "I_BW {} -> {} (readback verified)",
+                f32::from_le_bytes(previous),
+                bandwidth.value()
+            );
+            return Ok(());
         }
         [cmd, name, esc, master, rid] if cmd == "read-vcan" => {
             let read = register(esc, master, rid)?;
