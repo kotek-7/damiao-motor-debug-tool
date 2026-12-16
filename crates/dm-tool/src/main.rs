@@ -1,0 +1,77 @@
+//! Offline inspection of one legacy CAN register read.
+use can::{Frame, Id, StandardId};
+use dm_motor::RegisterRead;
+use std::{env, process::ExitCode};
+
+const USAGE: &str = "usage: dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nAll values are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
+
+fn digits(s: &str) -> &str {
+    s.strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s)
+}
+
+fn id(s: &str) -> Result<StandardId, String> {
+    u16::from_str_radix(digits(s), 16)
+        .ok()
+        .and_then(StandardId::new)
+        .ok_or_else(|| format!("invalid standard CAN ID: {s}"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+fn inspect(args: &[String]) -> Result<(), String> {
+    let [cmd, esc, master, rid, rx @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    if cmd != "read-register" || !matches!(rx.len(), 0 | 2) {
+        return Err(USAGE.into());
+    }
+    let read = RegisterRead {
+        esc: id(esc)?,
+        master: id(master)?,
+        rid: u8::from_str_radix(digits(rid), 16).map_err(|_| format!("invalid RID: {rid}"))?,
+    };
+    let request = read.request();
+    let id_number = match request.id() {
+        Id::Standard(id) => u32::from(id.as_raw()),
+        Id::Extended(id) => id.as_raw(),
+    };
+    println!("request {id_number:03X}#{}", hex(request.data()));
+    if let [rx_id, raw] = rx {
+        let raw = digits(raw);
+        if raw.len() > 16
+            || !raw.len().is_multiple_of(2)
+            || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("RX_DATA must contain 0 to 8 whole hex bytes".into());
+        }
+        let data: Vec<_> = (0..raw.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).expect("validated hex byte"))
+            .collect();
+        let frame = Frame::classic(id(rx_id)?, &data).map_err(|err| err.to_string())?;
+        let value = read
+            .reply_value(&frame)
+            .ok_or("capture does not match this register read")?;
+        println!("value {}", hex(&value));
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["--help"] {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match inspect(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}

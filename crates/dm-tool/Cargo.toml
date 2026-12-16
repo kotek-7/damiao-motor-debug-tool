@@ -1,0 +1,9 @@
+[package]
+name = "dm-tool"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+can.workspace = true
+dm-motor.workspace = true

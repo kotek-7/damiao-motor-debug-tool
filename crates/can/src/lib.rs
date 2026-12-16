@@ -1,0 +1,86 @@
+//! CAN bus frames independent of an operating system or transport.
+pub use embedded_can::{ExtendedId, Id, StandardId};
+use std::{error::Error, fmt};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Classic,
+    Remote,
+    Fd { brs: bool, esi: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    id: Id,
+    format: Format,
+    dlc: u8,
+    data: [u8; 64],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidLength {
+    pub format: Format,
+    pub length: usize,
+}
+
+impl fmt::Display for InvalidLength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid length {} for {:?} CAN frame",
+            self.length, self.format
+        )
+    }
+}
+
+impl Error for InvalidLength {}
+
+const DLC_LENGTHS: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64];
+
+impl Frame {
+    pub fn classic(id: impl Into<Id>, data: &[u8]) -> Result<Self, InvalidLength> {
+        Self::new(id.into(), Format::Classic, data.len(), data)
+    }
+
+    /// The DLC requests a length. An RTR frame carries no payload.
+    pub fn remote(id: impl Into<Id>, requested_length: usize) -> Result<Self, InvalidLength> {
+        Self::new(id.into(), Format::Remote, requested_length, &[])
+    }
+
+    /// Exact wire length is required. Callers choosing padding must supply the bytes.
+    pub fn fd(id: impl Into<Id>, data: &[u8], brs: bool, esi: bool) -> Result<Self, InvalidLength> {
+        Self::new(id.into(), Format::Fd { brs, esi }, data.len(), data)
+    }
+
+    fn new(id: Id, format: Format, length: usize, data: &[u8]) -> Result<Self, InvalidLength> {
+        let dlc = match format {
+            Format::Classic | Format::Remote => (length <= 8).then_some(length),
+            Format::Fd { .. } => DLC_LENGTHS.iter().position(|&n| n == length),
+        }
+        .ok_or(InvalidLength { format, length })?;
+        let mut bytes = [0; 64];
+        bytes[..data.len()].copy_from_slice(data);
+        Ok(Self {
+            id,
+            format,
+            dlc: dlc as u8,
+            data: bytes,
+        })
+    }
+
+    pub fn id(&self) -> Id {
+        self.id
+    }
+    pub fn format(&self) -> Format {
+        self.format
+    }
+    pub fn dlc(&self) -> u8 {
+        self.dlc
+    }
+    pub fn data(&self) -> &[u8] {
+        if self.format == Format::Remote {
+            return &[];
+        }
+        &self.data[..DLC_LENGTHS[self.dlc as usize]]
+    }
+}
