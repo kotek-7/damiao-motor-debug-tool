@@ -27,16 +27,12 @@ pub fn frame(width: &str, id: &str, kind: &str, length: &str, hex: &str) -> Resu
         }
         return Frame::remote(id, length).map_err(|e| e.to_string());
     }
-    if !hex.len().is_multiple_of(2)
-        || hex.len() / 2 > length
-        || !hex.bytes().all(|c| c.is_ascii_hexdigit())
-    {
-        return Err("payload must contain whole hex bytes within the declared length".into());
+    if hex.len() > length * 2 {
+        return Err("payload exceeds the declared length".into());
     }
     let mut data = [0; 64];
-    for (i, byte) in data.iter_mut().take(hex.len() / 2).enumerate() {
-        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("validated hex byte");
-    }
+    hex::decode_to_slice(hex, &mut data[..hex.len() / 2])
+        .map_err(|_| "payload must contain whole hex bytes within the declared length")?;
     match kind {
         "classic" => Frame::classic(id, &data[..length]),
         "fd" | "brs" => Frame::fd(id, &data[..length], kind == "brs", false),

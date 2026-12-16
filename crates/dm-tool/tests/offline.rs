@@ -50,3 +50,24 @@ fn signed_hex_and_invalid_capture_never_print_a_valid_preview() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn help_matches_the_installed_features_and_subcommand() {
+    let help = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dm-tool"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        help(&["--help"])
+            .lines()
+            .any(|s| s.trim_start().starts_with("gui ")),
+        cfg!(feature = "gui")
+    );
+    let feedback = help(&["feedback", "--help"]);
+    assert!(feedback.contains("ESC_ID:MASTER_ID"));
+    assert!(!feedback.contains("queue-vcan"));
+}

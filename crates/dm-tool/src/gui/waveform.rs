@@ -440,23 +440,32 @@ impl Waveform {
 }
 
 fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
-    use std::io::{BufWriter, Write};
     super::save_new(path, |out| {
-        let mut file = BufWriter::new(out);
-        writeln!(
-            file,
-            "worker_elapsed_ns,esc_id,master_id,state,position_raw,velocity_raw,torque_raw,mos_c,winding_c,position_rad,velocity_rad_s,torque_nm,observation_interval_ns"
-        )?;
-        for (i, s) in data.iter().enumerate() {
-            let f = s.f;
-            let [p, v, t] = s
-                .physical
-                .map(|v| v.map(|n| n.to_string()))
-                .unwrap_or_default();
-            writeln!(
-                file,
-                "{},{},{},{},{},{},{},{},{},{p},{v},{t},{}",
-                s.time.as_nanos(),
+        let mut file = csv::Writer::from_writer(out);
+        file.write_record([
+            "worker_elapsed_ns",
+            "esc_id",
+            "master_id",
+            "state",
+            "position_raw",
+            "velocity_raw",
+            "torque_raw",
+            "mos_c",
+            "winding_c",
+            "position_rad",
+            "velocity_rad_s",
+            "torque_nm",
+            "observation_interval_ns",
+        ])?;
+        for (i, sample) in data.iter().enumerate() {
+            let f = sample.f;
+            let physical = sample.physical.map(|values| values.map(|n| n.to_string()));
+            let [position, velocity, torque] = physical.unwrap_or_default();
+            let interval = i
+                .checked_sub(1)
+                .map(|prev| (sample.time - data[prev].time).as_nanos().to_string());
+            file.serialize((
+                sample.time.as_nanos().to_string(),
                 f.motor.esc.as_raw(),
                 f.motor.master.as_raw(),
                 f.state,
@@ -465,10 +474,11 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
                 f.torque,
                 f.mos_celsius,
                 f.winding_celsius,
-                i.checked_sub(1)
-                    .map(|prev| (s.time - data[prev].time).as_nanos().to_string())
-                    .unwrap_or_default()
-            )?;
+                position,
+                velocity,
+                torque,
+                interval,
+            ))?;
         }
         file.flush()
     })
