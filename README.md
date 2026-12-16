@@ -16,6 +16,8 @@
 
 ## インストール
 
+アプリのメニューに **DAMIAO Motor Debug Tool** が追加されます。
+
 **Ubuntu 24.04**
 
 ```sh
@@ -37,7 +39,7 @@ curl -fLO "$url" && sudo dnf install "./${url##*/}"
 <summary><b>mise</b></summary>
 
 ```sh
-mise use 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]@latest'
+mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz,postinstall=dm-tool desktop install]@latest'
 ```
 
 </details>
@@ -46,9 +48,7 @@ mise use 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x
 
 ## 画面で調べる
 
-```sh
-dm-tool gui
-```
+メニューから起動するか、`dm-tool gui` を実行します。
 
 **CAN devices** でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> → <kbd>ESC · Master</kbd> の順に押すと、選んだモーターを調べられます。ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。[仮想CANの準備](docs/vcan.md)
 

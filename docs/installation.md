@@ -36,19 +36,26 @@ grep -F "  $asset.rpm" SHA256SUMS | sha256sum -c -
 sudo dnf install "./$asset.rpm"
 ```
 
+アプリのメニューに **DAMIAO Motor Debug Tool** が追加され、パッケージを削除すると消えます。
+
 どちらもローカルファイルから導入します。新しい版へ更新するには、その版のパッケージを取得して同じインストール操作を実行します。削除は `sudo apt remove dm-tool` または `sudo dnf remove dm-tool` です。
 
 ## mise
 
-GitHubバックエンドからLinux用アーカイブを指定します。次の例はカレントディレクトリのプロジェクトに登録します。
+GitHubバックエンドからLinux用アーカイブを指定します。`postinstall` は、導入と更新のたびにアプリのメニューへ登録します。
 
 ```sh
-tool='github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]'
-mise use "$tool@$version"
+tool='github:kotek-7/damiao-motor-debug-tool'
+mise use -g "${tool}[asset_pattern=dm-tool-*-linux-x86_64.tar.gz,postinstall=dm-tool desktop install]@$version"
 mise exec -- dm-tool --version
 ```
 
-更新は `mise use "$tool@新しい版"`、プロジェクト設定から外すには `mise unuse "$tool"` を実行します。インストール済みの版も削除する場合は `mise uninstall "$tool@$version"` を使います。
+更新は `mise use -g "${tool}@新しい版"` です。削除は次の順に実行します。
+
+```sh
+mise exec -- dm-tool desktop uninstall
+mise unuse -g "$tool"
+```
 
 ## Cargo
 
@@ -56,9 +63,12 @@ mise exec -- dm-tool --version
 
 ```sh
 cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag "$tag" --features gui dm-tool
+dm-tool desktop install
 ```
 
-CLIだけ必要な場合は `--features gui` を省略できます。更新はタグを替えて再度インストールし、削除は `cargo uninstall dm-tool` を実行します。
+2行目でアプリのメニューに登録します。
+
+CLIだけ必要な場合は `--features gui` と2行目を省略できます。更新はタグを替えて再度インストールします。削除は `dm-tool desktop uninstall` の後に `cargo uninstall dm-tool` を実行します。
 
 ## tar.gz
 
@@ -71,11 +81,10 @@ grep -F "  $asset.tar.gz" SHA256SUMS | sha256sum -c -
 mkdir -p "$asset"
 tar xzf "$asset.tar.gz" -C "$asset"
 cd "$(dirname "$(find "$asset" -type f -name dm-tool -print -quit)")"
-./dm-tool --version
-./dm-tool gui
+./dm-tool desktop install
 ```
 
-新版は別のディレクトリに展開できます。削除は展開ディレクトリを取り除きます。
+最後の行で、展開した場所の `dm-tool` をアプリのメニューに登録します。ディレクトリを移したときと新版を展開したときは、その場所でもう一度実行してください。削除するときは `./dm-tool desktop uninstall` の後に展開ディレクトリを取り除きます。
 
 ## 起動と動作環境
 
@@ -86,4 +95,4 @@ dm-tool feedback 002 1101234567892A35 011:002
 dm-tool gui
 ```
 
-1行目はCAN接続を使わず、末尾に `MOS 42 °C winding 53 °C` と表示します。2行目はGUIを起動します。GUIはX11またはWaylandのグラフィカルセッション、OpenGL/EGL・表示ドライバ、XKBのライブラリを使用します。SocketCANの列挙にはiproute2、GUIからマニュアルを開くにはxdg-utilsが必要です。miseやtar.gzで導入する場合、これらはOS側で用意してください。配布バイナリの対象はglibc 2.39以降です。
+1行目はCAN接続を使わず、末尾に `MOS 42 °C winding 53 °C` と表示します。2行目はGUIを起動します。GUIはX11またはWaylandのグラフィカルセッション、OpenGL/EGL・表示ドライバ、XKBのライブラリを使用します。SocketCANの列挙にはiproute2、メニューへの登録とGUIからマニュアルを開く操作にはxdg-utilsが必要です。miseやtar.gzで導入する場合、これらはOS側で用意してください。配布バイナリの対象はglibc 2.39以降です。
