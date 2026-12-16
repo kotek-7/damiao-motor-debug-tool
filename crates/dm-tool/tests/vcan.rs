@@ -80,3 +80,52 @@ fn separate_motor_process_and_isolated_reader() {
         assert!(read.stdout.is_empty());
     }
 }
+
+#[test]
+#[ignore = "requires a dedicated UP FD-capable vcan link"]
+fn raw_cli_submits_one_padded_frame() {
+    use can::{Channel, Connection, ExtendedId, Frame};
+    use std::time::{Duration, Instant};
+    let a = env::var("DM_VCAN_A").unwrap();
+    let mut monitor = Connection::open_virtual(&a).unwrap();
+    let bin = env!("CARGO_BIN_EXE_dm-tool");
+    for (length, kind) in [
+        (0, "classic"),
+        (8, "rtr"),
+        (12, "fd"),
+        (48, "brs"),
+        (64, "brs"),
+    ] {
+        let bytes = if length > 8 { "A5" } else { "" };
+        let args = [
+            "send-vcan",
+            &a,
+            "ext",
+            "1fffffff",
+            kind,
+            &length.to_string(),
+            bytes,
+        ];
+        let out = Command::new(bin).args(args).output().unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        let mut data = vec![0; length];
+        if !bytes.is_empty() {
+            data[0] = 0xa5;
+        }
+        let id = ExtendedId::MAX;
+        let expected = match kind {
+            "classic" => Frame::classic(id, &data),
+            "rtr" => Frame::remote(id, length),
+            _ => Frame::fd(id, &data, kind == "brs", false),
+        }
+        .unwrap();
+        assert_eq!(
+            monitor
+                .receive(Instant::now() + Duration::from_millis(200))
+                .unwrap()
+                .frame,
+            expected
+        );
+        assert!(monitor.try_receive().unwrap().is_none());
+    }
+}

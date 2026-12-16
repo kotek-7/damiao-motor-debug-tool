@@ -1,13 +1,14 @@
 //! Offline inspection and virtual CAN diagnostics for DAMIAO motors.
 #[cfg(feature = "gui")]
 mod gui;
+mod raw;
 #[cfg(any(target_os = "linux", feature = "gui"))]
 mod simulator;
 use can::{Frame, Id, StandardId};
 use dm_motor::RegisterRead;
 use std::{env, process::ExitCode};
 
-const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool interfaces (Linux)\n       dm-tool simulate-vcan <vcan-interface> [--distinct-masters]\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool set-bandwidth-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <decimal I_BW>\n       dm-tool feedback <RX_ID> <RX_DATA> <ESC_ID:MASTER_ID>...\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nIDs, RID and payload bytes are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
+const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool preview-frame <std|ext> <ID> <classic|rtr|fd|brs> <length> <hex-bytes>\n       dm-tool send-vcan <vcan-interface> <std|ext> <ID> <classic|rtr|fd|brs> <length> <hex-bytes>\n       dm-tool interfaces (Linux)\n       dm-tool simulate-vcan <vcan-interface> [--distinct-masters]\n       dm-tool read-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <RID>\n       dm-tool set-bandwidth-vcan <vcan-interface> <ESC_ID> <MASTER_ID> <decimal I_BW>\n       dm-tool feedback <RX_ID> <RX_DATA> <ESC_ID:MASTER_ID>...\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nIDs, RID and payload bytes are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
 
 fn digits(s: &str) -> &str {
     s.strip_prefix("0x")
@@ -57,6 +58,20 @@ fn capture(rx_id: &str, raw: &str) -> Result<Frame, String> {
 }
 
 fn inspect(args: &[String]) -> Result<(), String> {
+    if let [cmd, width, id, kind, length, bytes] = args
+        && cmd == "preview-frame"
+    {
+        let frame = raw::frame(width, id, kind, length, bytes)?;
+        println!(
+            "{} {} {:?} DLC {} data {}",
+            width,
+            id,
+            frame.format(),
+            frame.dlc(),
+            hex(frame.data())
+        );
+        return Ok(());
+    }
     if let [cmd, rx_id, bytes, targets @ ..] = args
         && cmd == "feedback"
         && !targets.is_empty()
@@ -101,6 +116,18 @@ fn inspect(args: &[String]) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     match args {
+        [cmd, name, width, id, kind, length, bytes] if cmd == "send-vcan" => {
+            use can::Channel;
+            let frame = raw::frame(width, id, kind, length, bytes)?;
+            let mut bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
+            bus.send(
+                &frame,
+                std::time::Instant::now() + std::time::Duration::from_millis(200),
+            )
+            .map_err(|e| e.to_string())?;
+            println!("Submitted one frame on {name}");
+            return Ok(());
+        }
         [cmd, name, rest @ ..]
             if cmd == "simulate-vcan" && (rest.is_empty() || rest == ["--distinct-masters"]) =>
         {
