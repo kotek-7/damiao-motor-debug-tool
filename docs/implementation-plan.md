@@ -2,7 +2,7 @@
 
 最初のリリースでは、Linux で起動済みの CAN インターフェースを選び、モーターを探索し、設定を読んで変更し、運転・停止後に波形と生フレームを照合できるようにする。同じモーター操作をロボット側の制御ループでも利用できることを設計条件にする。
 
-[公式版の機能対応表](requirements.md)を採否の起点とする。初版の検証候補は DM3520。機種・FW 別の対応表に根拠がそろった機能から有効にする。構成・GUI 方針は [2026-12-15 の設計ノート](obsidian://open?vault=MyVault&file=DAMIAO%20Motor%20Debug%20Tool)（改訂 5-9e4561e2c973f3b029fd1c8d2c85803b）に従う。調査書の5クレート案・Windows 同時提供案は採用しない。
+[公式版の機能対応表](requirements.md)を採否の起点とする。初版の検証候補は DM3520。機種・FW 別の対応表に根拠がそろった機能から有効にする。構成・GUI 方針は2026-12-15の設計を下記にまとめた。[オフライン試験](offline-tests.md)で工程ごとの到達点を確認できる。調査書の5クレート案・Windows 同時提供案は採用しない。
 
 ## 通信経路と所有権
 
@@ -74,7 +74,7 @@ Cargo workspace のメンバーはこの3つ。`[workspace.dependencies]` と1�
 
 [モーター CAN 通信仕様](can-protocol.md)の自動識別、操作ごとの経路、版別の差分を試験条件に使う。判定値が V0 の機器でも、公式版の通常の一括設定は従来の CAN タスクを選ぶ。機器ごとに方式判定と各操作の対応可否を分けて記録する。
 
-固定版 SDK の既知フレームを期待値にし、さらに公式 GUI と実機の通信記録を照合する。ローカル参照の旧 Python 例 `~/dm-official-sdk.py` にも保存フレームの AA 00 と周期同期モードがある。対象ごとの機種、モーター／bootloader 版、基板 FW、経路、範囲と生バイトを対にして残す。[新 SDK codec](https://github.com/dmBots/dm-motor-sdk/blob/bbcb9036db18c7df93c8190a522a291b990261eb/src/driver/damiao_protocol.cpp)・[旧 Python 例](https://github.com/dmBots/motor-sdk/blob/0b2ede457bdbf0882e29ab9958ab8fda047b7f4a/Python%E4%BE%8B%E7%A8%8B/u2can/DM_CAN.py)
+固定版 SDK の既知フレームを期待値にし、さらに公式 GUI と実機の通信記録を照合する。旧 Python 例 にも保存フレームの AA 00 と周期同期モードがある。対象ごとの機種、モーター／bootloader 版、基板 FW、経路、範囲と生バイトを対にして残す。[新 SDK codec](https://github.com/dmBots/dm-motor-sdk/blob/bbcb9036db18c7df93c8190a522a291b990261eb/src/driver/damiao_protocol.cpp)・[旧 Python 例](https://github.com/dmBots/motor-sdk/blob/0b2ede457bdbf0882e29ab9958ab8fda047b7f4a/Python%E4%BE%8B%E7%A8%8B/u2can/DM_CAN.py)
 
 | 対応表 | 比較する入力と判定 |
 |---|---|
@@ -82,7 +82,7 @@ Cargo workspace のメンバーはこの3つ。`[workspace.dependencies]` と1�
 | A07–A09, A11 | 0x7FF の状態要求 CC と RID 読出33・書込55・保存AAを照合。Master ID 宛の通常応答は状態・位置・速度・トルク・2温度を解釈し、パラメータ応答と分離。RID 0–37、39/40、54–56、59–65、70–73、80–83 の型・単位・範囲・RO・アクセス経路を機種別に管理 |
 | A08, A10 の不一致 | 従来方式の保存は新 SDK が AA 01、DMTool の WriteParamCanTask と旧例が AA 00。対象 FW で公式フレームと再給電後の保持を確認。Kp/Kd の固定上限500/5と拡張 RID 39/40 は未実装・NaN も試す。Boot_ver(37)・70–73 は SDK の整数 RID 判定とマニュアルに差があり、生4 Bと公式版表示を突合せる。曖昧な組合せで書込・保存を有効にしない |
 
-手元の機種別説明書 `~/dm-official-manual.pdf`（DM-S3519-1EC / DM3520-1EC、V1.1、pp.7–8）では、標準 ID、初期速度1 Mbps、Master ID 宛の返信を記載している。返信先頭の下位4 bit は CAN ID の一部のみで、D6/D7 は MOS／巻線温度。下位4 bit が一致する複数台を模擬し、チャネル・Master ID を含めても一意にならない応答を単機の結果にしない。この条件の適用範囲は機種・FW 別に確認する。
+機種別説明書（DM-S3519-1EC / DM3520-1EC、V1.1、pp.7–8）では、標準 ID、初期速度1 Mbps、Master ID 宛の返信を記載している。返信先頭の下位4 bit は CAN ID の一部のみで、D6/D7 は MOS／巻線温度。下位4 bit が一致する複数台を模擬し、チャネル・Master ID を含めても一意にならない応答を単機の結果にしない。この条件の適用範囲は機種・FW 別に確認する。
 
 ## 工程と完了判定
 
