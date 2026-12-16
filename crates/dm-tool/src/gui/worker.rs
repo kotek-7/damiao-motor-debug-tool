@@ -1,0 +1,295 @@
+use super::simulator::Simulator;
+use can::{Channel, Origin, TransportError};
+use dm_motor::{Candidate, Controller, Discovery, Motor, Traffic};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(super) enum Command {
+    Discover,
+    Read(Motor, u8),
+}
+pub(super) enum ResultEvent {
+    Connected,
+    Found(Vec<Candidate>),
+    Value(Motor, u8, [u8; 4]),
+    Failed(String),
+    Closed(String),
+}
+pub(super) struct Record {
+    pub elapsed: Duration,
+    pub traffic: Traffic,
+}
+pub(super) struct Worker {
+    pub commands: SyncSender<Command>,
+    pub results: Receiver<ResultEvent>,
+    pub records: Receiver<Record>,
+    pub dropped: Arc<AtomicUsize>,
+    closed: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Worker {
+    pub fn start(vcan: Option<String>) -> Self {
+        let (commands, rx) = mpsc::sync_channel(1);
+        let (tx, results) = mpsc::channel();
+        let (trace, records) = mpsc::sync_channel(512);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let lost = Arc::clone(&dropped);
+        let closed = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&closed);
+        let thread = thread::spawn(move || {
+            let start = Instant::now();
+            let log = |traffic| {
+                if trace
+                    .try_send(Record {
+                        elapsed: start.elapsed(),
+                        traffic,
+                    })
+                    .is_err()
+                {
+                    lost.fetch_add(1, Ordering::Relaxed);
+                }
+            };
+            let result = match vcan {
+                None => run(Simulator::default(), &rx, &tx, &stop, log),
+                #[cfg(target_os = "linux")]
+                Some(name) => (|| {
+                    let link = can::interfaces()?
+                        .into_iter()
+                        .find(|i| i.name == name && i.virtual_can)
+                        .ok_or(TransportError::Unsupported("select an existing vcan link"))?;
+                    run(can::Connection::open(&link)?, &rx, &tx, &stop, log)
+                })(),
+                #[cfg(not(target_os = "linux"))]
+                Some(_) => Err(TransportError::Unsupported("vcan requires Linux")),
+            };
+            if let Err(e) = result {
+                let _ = tx.send(ResultEvent::Closed(e.to_string()));
+            }
+        });
+        Self {
+            commands,
+            results,
+            records,
+            dropped,
+            closed,
+            thread: Some(thread),
+        }
+    }
+}
+
+const TICK: Duration = Duration::from_millis(10);
+fn until(interval: Duration) -> Instant {
+    Instant::now() + interval
+}
+
+fn run<C: Channel>(
+    mut channel: C,
+    commands: &Receiver<Command>,
+    results: &mpsc::Sender<ResultEvent>,
+    stop: &AtomicBool,
+    mut log: impl FnMut(Traffic),
+) -> Result<(), TransportError> {
+    let _ = results.send(ResultEvent::Connected);
+    // The first operation on a fresh simulated channel is discovery. No old
+    // command or result queue survives disconnect/reconnect.
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        match commands.try_recv() {
+            Ok(Command::Discover) => break,
+            Ok(Command::Read(..)) => {
+                let _ = results.send(ResultEvent::Failed("discover motors first".into()));
+            }
+            Err(TryRecvError::Disconnected) => return Ok(()),
+            Err(TryRecvError::Empty) => {}
+        }
+        match channel.receive(until(TICK)) {
+            Ok(frame) => log(Traffic::Received(frame)),
+            Err(TransportError::Timeout) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut scan = Discovery::default();
+    for (esc, req) in Discovery::requests().enumerate() {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        channel.send(&req, until(TICK))?;
+        log(Traffic::Submitted(req));
+        collect(
+            &mut channel,
+            &mut scan,
+            esc,
+            until(Duration::from_millis(2)),
+            stop,
+            &mut log,
+        )?;
+    }
+    collect(
+        &mut channel,
+        &mut scan,
+        127,
+        until(Duration::from_millis(500)),
+        stop,
+        &mut log,
+    )?;
+    if stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let _ = results.send(ResultEvent::Found(scan.candidates().to_vec()));
+    let mut reader = Controller::simulated(channel);
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        match commands.try_recv() {
+            Ok(Command::Read(motor, rid)) => {
+                if !matches!(rid, 14 | 36)
+                    || !scan
+                        .candidates()
+                        .iter()
+                        .any(|c| c.motor == motor && !c.conflicting_rate)
+                {
+                    let _ =
+                        results.send(ResultEvent::Failed("unavailable target or register".into()));
+                    continue;
+                }
+                let event =
+                    match reader.read(motor.read(rid), until(Duration::from_millis(200)), &mut log)
+                    {
+                        Ok(value) => ResultEvent::Value(motor, rid, value),
+                        Err(dm_motor::ReadError::Transport(TransportError::Disconnected)) => {
+                            return Err(TransportError::Disconnected);
+                        }
+                        Err(e) => ResultEvent::Failed(e.to_string()),
+                    };
+                let _ = results.send(event);
+            }
+            Ok(Command::Discover) => {
+                let _ = results.send(ResultEvent::Failed("reconnect to start a new scan".into()));
+            }
+            Err(TryRecvError::Disconnected) => return Ok(()),
+            Err(TryRecvError::Empty) => match reader.receive(until(TICK)) {
+                Ok(frame) => log(Traffic::Received(frame)),
+                Err(TransportError::Timeout) => {}
+                Err(e) => return Err(e),
+            },
+        }
+    }
+}
+
+fn collect(
+    channel: &mut impl Channel,
+    scan: &mut Discovery,
+    last_probe: usize,
+    deadline: Instant,
+    stop: &AtomicBool,
+    log: &mut impl FnMut(Traffic),
+) -> Result<(), TransportError> {
+    while Instant::now() < deadline && !stop.load(Ordering::Acquire) {
+        match channel.receive(deadline.min(until(TICK))) {
+            Ok(rx) => {
+                if rx.origin != Origin::OwnEcho
+                    && rx
+                        .frame
+                        .data()
+                        .first()
+                        .is_some_and(|&esc| usize::from(esc) <= last_probe)
+                {
+                    scan.observe(&rx.frame);
+                }
+                log(Traffic::Received(rx));
+            }
+            Err(TransportError::Timeout) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discover_read_cancel_and_reconnect_use_separate_sessions() {
+        let w = Worker::start(None);
+        let result = || w.results.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert!(matches!(result(), ResultEvent::Connected));
+        w.commands.send(Command::Discover).unwrap();
+        let ResultEvent::Found(targets) = result() else {
+            panic!("discovery")
+        };
+        assert_eq!(targets.len(), 2);
+        for target in targets {
+            w.commands.send(Command::Read(target.motor, 14)).unwrap();
+            let ResultEvent::Value(m, 14, value) = result() else {
+                panic!("read")
+            };
+            assert_eq!(m, target.motor);
+            assert_eq!(
+                value,
+                if m.esc.as_raw() == 1 {
+                    *b"demo"
+                } else {
+                    *b"test"
+                }
+            );
+        }
+        assert!(
+            w.records
+                .try_iter()
+                .any(|r| matches!(r.traffic, Traffic::Submitted(_)))
+        );
+        drop(w);
+        let w = Worker::start(None);
+        assert!(matches!(
+            w.results.recv_timeout(Duration::from_secs(2)),
+            Ok(ResultEvent::Connected)
+        ));
+        assert!(w.records.try_recv().is_err());
+        w.commands.send(Command::Discover).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        drop(w);
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+    #[test]
+    fn full_trace_queue_never_blocks_matching_or_disconnect() {
+        let w = Worker::start(None);
+        let result = || w.results.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert!(matches!(result(), ResultEvent::Connected));
+        w.commands.send(Command::Discover).unwrap();
+        let ResultEvent::Found(targets) = result() else {
+            panic!("discovery failed")
+        };
+        for _ in 0..100 {
+            w.commands
+                .send(Command::Read(targets[0].motor, 14))
+                .unwrap();
+            assert!(matches!(result(), ResultEvent::Value(_, 14, _)));
+        }
+        assert_eq!(w.records.try_iter().count(), 512);
+        assert!(w.dropped.load(Ordering::Relaxed) > 0);
+        drop(w);
+    }
+}

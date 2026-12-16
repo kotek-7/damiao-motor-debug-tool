@@ -7,3 +7,7 @@ publish.workspace = true
 [dependencies]
 can.workspace = true
 dm-motor.workspace = true
+eframe = { version = "0.37", optional = true, default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+
+[features]
+gui = ["dep:eframe"]

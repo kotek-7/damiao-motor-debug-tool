@@ -1,9 +1,11 @@
 //! Offline inspection of one legacy CAN register read.
+#[cfg(feature = "gui")]
+mod gui;
 use can::{Frame, Id, StandardId};
 use dm_motor::RegisterRead;
 use std::{env, process::ExitCode};
 
-const USAGE: &str = "usage: dm-tool interfaces (Linux)\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nAll values are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
+const USAGE: &str = "usage: dm-tool gui [vcan-interface] (requires --features gui)\n       dm-tool interfaces (Linux)\n       dm-tool read-register <ESC_ID> <MASTER_ID> <RID> [<RX_ID> <RX_DATA>]\nAll values are hexadecimal. RX_DATA is the captured Classic CAN payload without spaces.";
 
 fn digits(s: &str) -> &str {
     s.strip_prefix("0x")
@@ -30,6 +32,13 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn inspect(args: &[String]) -> Result<(), String> {
+    #[cfg(feature = "gui")]
+    if let [cmd, rest @ ..] = args
+        && cmd == "gui"
+        && rest.len() <= 1
+    {
+        return gui::launch(rest.first().cloned());
+    }
     #[cfg(target_os = "linux")]
     if args == ["interfaces"] {
         for link in can::interfaces().map_err(|e| e.to_string())? {
