@@ -1,0 +1,22 @@
+name: dm-tool
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: kotek-7 <kotek-7@users.noreply.github.com>
+homepage: https://github.com/kotek-7/damiao-motor-debug-tool
+description: DAMIAO CAN diagnostics with a graphical interface and offline CLI
+license: MIT
+contents:
+  - src: dist/stage/dm-tool
+    dst: /usr/bin/dm-tool
+  - src: LICENSE
+    dst: /usr/share/licenses/dm-tool/LICENSE
+  - src: README.md
+    dst: /usr/share/doc/dm-tool/README.md
+overrides:
+  deb:
+    depends: [libc6 (>= 2.39), libgcc-s1, libegl1, libgl1, libwayland-client0, libx11-6, libxkbcommon-x11-0, iproute2]
+  rpm:
+    depends: [glibc >= 2.39, libgcc, libglvnd-egl, libglvnd-glx, libwayland-client, libX11, libxkbcommon-x11, iproute]
