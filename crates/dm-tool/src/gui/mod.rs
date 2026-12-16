@@ -23,13 +23,56 @@ pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.global_style_mut(appearance::configure);
-            Ok(Box::new(App::new(vcan)))
+            let mut app = App::new(vcan);
+            if let Some(path) = preference_path()
+                && let Ok(saved) = std::fs::read_to_string(path)
+            {
+                let mut lines = saved.lines();
+                app.zoom = valid_zoom(lines.next());
+                app.waveform.visible = visible_samples(lines.next());
+                cc.egui_ctx.set_zoom_factor(app.zoom);
+            }
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| e.to_string())
 }
 
+fn preference_path() -> Option<std::path::PathBuf> {
+    let root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
+    Some(root.join("damiao-motor-debug-tool/display"))
+}
+fn save_display(path: &std::path::Path, zoom: f32, visible: usize) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("invalid settings path"))?;
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    writeln!(file, "{zoom}\n{visible}")?;
+    file.flush()?;
+    file.persist(path)?;
+    Ok(())
+}
+fn valid_zoom(saved: Option<&str>) -> f32 {
+    saved
+        .and_then(|s| s.parse().ok())
+        .filter(|v| (0.75..=3.).contains(v))
+        .unwrap_or(1.)
+}
+fn visible_samples(saved: Option<&str>) -> usize {
+    saved
+        .and_then(|s| s.parse().ok())
+        .filter(|v| matches!(v, 25 | 100 | 500 | 4096))
+        .unwrap_or(100)
+}
 struct App {
+    zoom: f32,
     vcan: Option<String>,
     worker: Option<Worker>,
     status: String,
@@ -57,6 +100,7 @@ struct App {
 impl App {
     fn new(vcan: Option<String>) -> Self {
         Self {
+            zoom: 1.,
             vcan,
             worker: None,
             status: "Disconnected".into(),
@@ -82,8 +126,10 @@ impl App {
         }
     }
     fn connect(&mut self) {
+        let display = (self.zoom, self.waveform.visible);
         let distinct = self.distinct;
         *self = Self::new(self.vcan.clone());
+        (self.zoom, self.waveform.visible) = display;
         self.distinct = distinct;
         self.worker = Some(Worker::open(self.vcan.clone(), self.distinct));
         self.status = "Connecting".into();
@@ -213,6 +259,7 @@ fn record_text(record: &Record) -> String {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
+        self.zoom = ui.ctx().zoom_factor();
         if self.worker.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(40));
         }
@@ -401,6 +448,36 @@ impl eframe::App for App {
                     ) {
                         self.submit(command, "Updating transmission");
                     }
+                    ui.collapsing("Display and about", |ui| {
+                        ui.label(format!(
+                            "DAMIAO Motor Debug Tool {} · MIT",
+                            env!("CARGO_PKG_VERSION")
+                        ));
+                        ui.hyperlink_to(
+                            "Manual and offline test instructions",
+                            "https://github.com/kotek-7/damiao-motor-debug-tool#readme",
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Display zoom");
+                            for (name, factor) in [("100%", 1.), ("150%", 1.5), ("200%", 2.)] {
+                                if ui.selectable_label(self.zoom == factor, name).clicked() {
+                                    self.zoom = factor;
+                                    ui.ctx().set_zoom_factor(factor);
+                                }
+                            }
+                        });
+                        if ui.button("Save display preferences").clicked() {
+                            self.status = match preference_path()
+                                .ok_or_else(|| {
+                                    std::io::Error::other("settings directory unavailable")
+                                })
+                                .and_then(|p| save_display(&p, self.zoom, self.waveform.visible))
+                            {
+                                Ok(()) => "Display preferences saved".into(),
+                                Err(e) => format!("Failed: {e}"),
+                            };
+                        }
+                    });
                     self.history.show(
                         ui,
                         self.vcan.as_deref().unwrap_or("simulator"),
@@ -425,4 +502,25 @@ fn save_new(
     tmp.flush()?;
     tmp.persist_noclobber(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn damaged_preferences_fall_back_to_display_defaults() {
+    for input in [None, Some("NaN"), Some("inf"), Some("0"), Some("invalid")] {
+        assert_eq!(valid_zoom(input), 1.);
+        assert_eq!(visible_samples(input), 100);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("display");
+    save_display(&file, 2., 500).unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "2\n500\n");
+    assert_eq!(valid_zoom(Some("2")), 2.);
+    assert_eq!(visible_samples(Some("4096")), 4096);
+    let mut app = App::new(None);
+    app.zoom = 2.;
+    app.waveform.visible = 500;
+    app.connect();
+    assert_eq!((app.zoom, app.waveform.visible), (2., 500));
+    assert!(!app.streaming && !app.queue_active && app.selected.is_none());
 }

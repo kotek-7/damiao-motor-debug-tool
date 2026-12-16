@@ -62,7 +62,7 @@ pub(super) struct Waveform {
     anchor: Option<Duration>,
     evicted: usize,
     target: Option<Motor>,
-    visible: usize,
+    pub(super) visible: usize,
     series: [bool; 5],
     cursor: usize,
     follow: bool,
