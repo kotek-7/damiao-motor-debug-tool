@@ -244,6 +244,10 @@ fn inspect(args: &[String]) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["--version"] {
+        println!("dm-tool {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if args == ["--help"] {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
