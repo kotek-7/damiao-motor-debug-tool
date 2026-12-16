@@ -65,12 +65,16 @@ curl -fLO "$base/SHA256SUMS"
 grep -F "  $asset.tar.gz" SHA256SUMS | sha256sum -c -
 mkdir -p "$asset"
 tar xzf "$asset.tar.gz" -C "$asset"
-"./$asset/dm-tool" --version
+cd "$asset"
+./dm-tool --version
+./dm-tool gui
 ```
 
 新版は別のディレクトリに展開できます。削除は展開ディレクトリを取り除きます。
 
 ## 起動と動作環境
+
+パッケージやCargoで導入した場合は次のコマンドを使います。tar.gzでは展開ディレクトリで各行の先頭を `./dm-tool` にしてください。
 
 ```sh
 dm-tool feedback 002 1101234567892A35 011:002

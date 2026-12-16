@@ -10,8 +10,8 @@ def git(*args):
 
 version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
 tag = f"v{version}"
-history = git("log", "--format=%s", f"{tag}..HEAD", "--", "crates", "packaging", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "docs")
-changes = [line for line in history.splitlines() if re.match(r"^(feat|fix|perf|docs|build)(\([^)]+\))?!?: ", line)]
+history = git("log", "--format=%s", f"{tag}..HEAD", "--", "crates", "packaging", "mise.toml", ".github", "scripts", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "docs")
+changes = [line for line in history.splitlines() if re.match(r"^(feat|fix|perf|docs|build|ci)(\([^)]+\))?!?: ", line)]
 if not changes:
     raise SystemExit(0)
 major, minor, patch = map(int, version.split("."))

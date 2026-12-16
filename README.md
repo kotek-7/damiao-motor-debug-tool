@@ -1,6 +1,6 @@
 # DAMIAO Motor Debug Tool
 
-DAMIAOモーターの設定値とCAN通信を調べるLinux向けの診断ツールです。帯域幅やゲインを変更した後の値を読み直し、位置・速度・トルク・温度の変化を、受信時刻とCANフレームに照らして確認できます。
+DAMIAOモーターの設定値とCAN通信を調べるLinux向けの診断ツールです。帯域幅やゲインを変更した後の値を読み直し、位置・速度・トルク・温度の変化を、ワーカーがフレームを観測した時刻とCANフレームに照らして確認できます。
 
 ![MOS温度と巻線温度の波形、選択したサンプルの値、CAN受信履歴を表示したGUI](docs/images/gui-waveforms.png)
 
@@ -23,7 +23,7 @@ GUIはOpenGLを利用できるX11またはWayland環境で動作します。CAN�
 dm-tool gui
 ```
 
-**CAN devices** で起動済みのvcanを選び、**Connect → Discover** で応答したモーターを探します。**Registers** に並ぶ **ESC** はモーターのID、**Master** は応答のCAN IDです。調べたい組を選んでください。
+**CAN devices** で対向が応答する起動済みのvcanを選び、**Connect → Discover** で応答したモーターを探します。**Registers** に並ぶ **ESC** はモーターのID、**Master** は応答のCAN IDです。調べたい組を選んでください。[対向の起動と再探索](docs/vcan.md)
 
 > [!NOTE]
 > 初期対象はDM3520の従来CAN方式です。現在のGUIで物理CANデバイスは一覧表示までです。駆動・停止、再給電後の設定保持、機種・ファームウェアごとの互換性は実機未検証です。
@@ -61,4 +61,4 @@ ESC 011 state 1 position 291 velocity 1110 torque 1929 (raw) MOS 42 °C winding 
 
 この応答のMOS温度は42 °C、巻線温度は53 °Cです。位置・速度・トルクは、対象の換算上限を取得していないため生の整数値で表示します。
 
-[CAN通信仕様](docs/can-protocol.md) · [ファームウェアによる違い](docs/firmware-history.md) · [vcanの接続例と試験手順](docs/offline-tests.md)
+[CAN通信仕様](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/can-protocol.md) · [ファームウェアによる違い](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/firmware-history.md) · [vcanの接続例](docs/vcan.md)

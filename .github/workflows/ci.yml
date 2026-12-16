@@ -22,3 +22,37 @@ jobs:
       - name: Offline CLI smoke test
         run: |
           target/debug/dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C'
+
+      - name: Exercise GUI and speech in a private display
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth orca speech-dispatcher-espeak-ng python3-gi gir1.2-atspi-2.0 libxkbcommon-x11-0 dbus-x11 x11-utils libgl1-mesa-dri
+          bash scripts/test-orca.sh
+      - name: Exercise SocketCAN and disconnection in a guest
+        run: |
+          sudo apt-get install -y qemu-system-x86 busybox-static cpio zstd
+          cd "$RUNNER_TEMP"
+          kernel=$(apt-cache depends linux-image-generic | sed -n 's/.*Depends: linux-image-\([0-9].*generic\)$/\1/p' | head -1)
+          test -n "$kernel"
+          apt-get download "linux-image-$kernel" "linux-modules-$kernel" "linux-modules-extra-$kernel"
+          for deb in linux-*.deb; do dpkg-deb -x "$deb" guest-kernel; done
+          export VCAN_KERNEL="$PWD/guest-kernel/boot/vmlinuz-$kernel"
+          export VCAN_MODULES=$(find "$PWD/guest-kernel" -type d -name "$kernel" -print -quit)
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/test-vcan-guest.sh
+  distribution:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - name: Install verified nFPM
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          echo '494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  nfpm_2.49.2_Linux_x86_64.tar.gz' | sha256sum -c -
+          tar xzf nfpm_2.49.2_Linux_x86_64.tar.gz nfpm
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: bash packaging/build.sh
+      - run: bash packaging/test-distribution.sh

@@ -5,7 +5,7 @@
 ## 根拠と読み方
 
 - **M** は[英語マニュアル V1.1](https://github.com/dmBots/motor-debugging-tool/blob/931a40b1007adb59ac5fd9f94558e58f62fbf762/DM-USB2FDCAN%20Debug%20Tool%20User%20Manual%20V1.1%202026-12-01%20%20.pdf)の印刷頁、**H** は同じ配布コミットの[変更履歴](https://github.com/dmBots/motor-debugging-tool/blob/931a40b1007adb59ac5fd9f94558e58f62fbf762/CHANGELOG.en.md)。履歴に削除・強制設定がある場合は対象版での実画面確認を優先する。
-- **U / S / T** は Linux 配布物の UI 宣言 / イベントシンボル / タスク名。調査に使用した外部索引は `ui-inventory.tsv`（301 宣言）、`signal-inventory.tsv`（218 シンボル）、`task-inventory.txt`（45 タスク）。これらは実行可能な操作の件数ではない。調査経緯・固定版の再抽出手順は調査索引に付属する `research.md`。**SDK** は[Motor SDK の codec](https://github.com/dmBots/dm-motor-sdk/blob/bbcb9036db18c7df93c8190a522a291b990261eb/src/driver/damiao_protocol.cpp) および[旧 SDK](https://github.com/dmBots/motor-sdk/tree/0b2ede457bdbf0882e29ab9958ab8fda047b7f4a)。GUI 全体の互換仕様は SDK 単独では確定しない。
+- **U / S / T** は Linux 配布物の UI 宣言 / イベントシンボル / タスク名。**SDK** は[Motor SDK の codec](https://github.com/dmBots/dm-motor-sdk/blob/bbcb9036db18c7df93c8190a522a291b990261eb/src/driver/damiao_protocol.cpp) および[旧 SDK](https://github.com/dmBots/motor-sdk/tree/0b2ede457bdbf0882e29ab9958ab8fda047b7f4a)。GUI 全体の互換仕様は SDK 単独では確定しない。
 - ID の先頭は調査書の A01–A19、B01–B04 に対応。時期は **基本**（Linux 初版）、**管理**（基本とは独立した任意機能）、**拡張**、**機種別**（CAN 単独で実証後）、**保留**（初期対象外）。保留の受入欄は採用を再検討する際の調査条件。[工程・検証環境](implementation-plan.md)を参照。
 
 ## 接続・基板設定・端末・送信

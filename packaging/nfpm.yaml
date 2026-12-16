@@ -15,7 +15,9 @@ contents:
     dst: /usr/share/licenses/dm-tool/LICENSE
   - src: README.md
     dst: /usr/share/doc/dm-tool/README.md
-  - src: docs/
+  - src: dist/stage/THIRD-PARTY.txt
+    dst: /usr/share/doc/dm-tool/THIRD-PARTY.txt
+  - src: dist/stage/docs/
     dst: /usr/share/doc/dm-tool/docs/
     type: tree
 overrides:

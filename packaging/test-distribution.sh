@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Exercise the candidate files before any GitHub release is published.
+set -euo pipefail
+assets=$(realpath "${1:-dist/assets}")
+(cd "$assets" && sha256sum -c SHA256SUMS)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tar xf "$assets"/*.tar.gz -C "$work"
+bash packaging/check-notices.sh "$work/THIRD-PARTY.txt"
+test -f "$work/docs/vcan.md"
+test ! -e "$work/docs/implementation-plan.md"
+(cd "$work" && ./dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C')
+for image in ubuntu:24.04 fedora:44; do
+    docker run --rm -v "$assets:/pkg:ro" -v "$PWD/packaging:/test:ro" "$image" bash -euc '
+        if command -v apt-get >/dev/null; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y /pkg/*.deb xvfb xauth x11-utils libgl1-mesa-dri
+        else
+            dnf install -y /pkg/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth xwininfo mesa-dri-drivers
+        fi
+        bash /test/check-notices.sh /usr/share/doc/dm-tool/THIRD-PARTY.txt
+        dm-tool feedback 002 1101234567892A35 011:002 | grep -F "MOS 42 °C winding 53 °C"
+        bash /test/test-window.sh
+        if command -v apt-get >/dev/null; then apt-get remove -y dm-tool; else dnf remove -y dm-tool; fi
+        ! command -v dm-tool'
+done
