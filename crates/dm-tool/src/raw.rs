@@ -80,6 +80,10 @@ pub fn send_queue(name: &str, path: &str, count: &str, interval: &str) -> Result
         .filter(|n| (1..=60000).contains(n))
         .ok_or("interval must be 1–60000 ms")?;
     let mut bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
+    for (i, frame) in frames.iter().enumerate() {
+        bus.validate_transmit(frame)
+            .map_err(|e| format!("row {}: {e}", i + 1))?;
+    }
     for pass in 0..count {
         for (index, frame) in frames.iter().enumerate() {
             if pass != 0 || index != 0 {

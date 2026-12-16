@@ -129,6 +129,11 @@ impl Connection {
         Ok(Self { bus, interface })
     }
 
+    /// Check the same encoding and link capabilities used by send, without I/O.
+    pub fn validate_transmit(&self, frame: &Frame) -> Result<(), TransportError> {
+        encode(frame, &self.interface).map(|_| ())
+    }
+
     pub fn interface(&self) -> &Interface {
         &self.interface
     }

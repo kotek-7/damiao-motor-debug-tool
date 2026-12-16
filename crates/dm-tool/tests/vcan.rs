@@ -164,5 +164,17 @@ fn queue_validates_before_send_and_preserves_order() {
         );
     }
     assert!(monitor.try_receive().unwrap().is_none());
+    let b = env::var("DM_VCAN_B").unwrap();
+    let mut classic = Connection::open_virtual(&b).unwrap();
+    std::fs::write(&path, "std 42 classic 1 FF\nstd 42 fd 12").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dm-tool"))
+        .args(["queue-vcan", &b, path.to_str().unwrap(), "1", "1"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        classic.try_receive().unwrap().is_none(),
+        "part of an incompatible queue reached the bus"
+    );
     std::fs::remove_file(path).unwrap();
 }
