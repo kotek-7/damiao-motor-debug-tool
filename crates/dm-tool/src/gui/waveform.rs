@@ -3,15 +3,29 @@ use super::{
     worker::{Command, Record},
 };
 use can::Origin;
-use dm_motor::{Feedback, Motor, Traffic};
+use dm_motor::{BatchRow, Feedback, Motor, RowResult, Traffic};
 use eframe::egui;
 use egui_plot::{Legend, Line, LineStyle, Plot};
-use std::{collections::VecDeque, path::Path, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+    time::Duration,
+};
 
 #[derive(Clone, Copy)]
 struct Sample {
     time: Duration,
     f: Feedback,
+    physical: Option<[f64; 3]>,
+}
+fn physical(f: Feedback, limits: [f64; 3]) -> [f64; 3] {
+    let raw = [f.position, f.velocity, f.torque];
+    let max = [65535., 4095., 4095.];
+    std::array::from_fn(|i| (2. * f64::from(raw[i]) / max[i] - 1.) * limits[i])
+}
+fn slope(start: Sample, end: Sample, index: usize) -> Option<f64> {
+    let dt = end.time.checked_sub(start.time)?.as_secs_f64();
+    (dt > 0.).then(|| (f64::from(values(end.f)[index]) - f64::from(values(start.f)[index])) / dt)
 }
 const SERIES: [&str; 5] = [
     "Position (raw)",
@@ -31,6 +45,8 @@ fn values(f: Feedback) -> [u16; 5] {
 }
 pub(super) struct Waveform {
     samples: VecDeque<Sample>,
+    limits: HashMap<Motor, [f64; 3]>,
+    anchor: Option<Duration>,
     evicted: usize,
     target: Option<Motor>,
     visible: usize,
@@ -48,6 +64,8 @@ impl Default for Waveform {
     fn default() -> Self {
         Self {
             samples: VecDeque::new(),
+            limits: HashMap::new(),
+            anchor: None,
             evicted: 0,
             target: None,
             visible: 100,
@@ -64,6 +82,27 @@ impl Default for Waveform {
     }
 }
 impl Waveform {
+    pub fn register_limits(&mut self, m: Motor, rows: &[BatchRow]) {
+        if !rows.iter().any(|row| (21..=23).contains(&row.rid)) {
+            return;
+        }
+        let mut limits = [0.; 3];
+        for (i, limit) in limits.iter_mut().enumerate() {
+            if let Some(RowResult::Read(bytes)) = rows
+                .iter()
+                .find(|row| usize::from(row.rid) == 21 + i)
+                .map(|r| &r.result)
+            {
+                *limit = f64::from(f32::from_le_bytes(*bytes));
+            }
+        }
+        if limits.iter().all(|v| v.is_finite() && *v > 0.) {
+            self.limits.insert(m, limits);
+        } else {
+            self.limits.remove(&m);
+        }
+    }
+
     pub fn observe(&mut self, record: &Record, motors: &[Motor]) {
         let Traffic::Received(rx) = &record.traffic else {
             return;
@@ -78,6 +117,7 @@ impl Waveform {
             }
             self.samples.push_back(Sample {
                 time: record.elapsed,
+                physical: self.limits.get(&f.motor).map(|limits| physical(f, *limits)),
                 f,
             });
         }
@@ -94,6 +134,7 @@ impl Waveform {
             && self.target != Some(m)
         {
             self.target = Some(m);
+            self.anchor = None;
             self.follow = true;
             self.export_result.clear();
         }
@@ -263,17 +304,55 @@ impl Waveform {
         for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
             ui.monospace(format!("{name}: {}", values(s.f)[i]));
         }
+        if let Some([p, v, t]) = s.physical {
+            ui.label(format!("{p:.5} rad · {v:.5} rad/s · {t:.5} N·m"));
+        }
+        if ui.button("Mark range start at this sample").clicked() {
+            self.anchor = Some(s.time);
+        }
+        if ui
+            .add_enabled(self.anchor.is_some(), egui::Button::new("Clear range"))
+            .clicked()
+        {
+            self.anchor = None;
+        }
+        let subset = match self.anchor {
+            Some(t) => {
+                let lo = t.min(s.time);
+                let hi = t.max(s.time);
+                if !data.iter().any(|point| point.time == t) {
+                    ui.label("Range start no longer retained");
+                    &data[..0]
+                } else {
+                    let selected = &data[data.partition_point(|v| v.time < lo)
+                        ..data.partition_point(|v| v.time <= hi)];
+                    ui.label(format!(
+                        "Range {:.6}–{:.6} s · {} samples",
+                        lo.as_secs_f64(),
+                        hi.as_secs_f64(),
+                        selected.len()
+                    ));
+                    for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
+                        if let Some(rate) = slope(selected[0], selected[selected.len() - 1], i) {
+                            ui.label(format!("{name} slope: {rate:.5}/s"));
+                        }
+                    }
+                    selected
+                }
+            }
+            None => data.as_slice(),
+        };
         let l = ui.label("CSV path");
         ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
         if ui
             .add_enabled(
-                !self.path.trim().is_empty(),
+                !self.path.trim().is_empty() && !subset.is_empty(),
                 egui::Button::new("Save captured samples"),
             )
             .clicked()
         {
-            self.export_result = match export(Path::new(&self.path), &data) {
-                Ok(()) => format!("Saved {} samples", data.len()),
+            self.export_result = match export(Path::new(&self.path), subset) {
+                Ok(()) => format!("Saved {} samples", subset.len()),
                 Err(e) => format!("Export failed: {e}"),
             };
         }
@@ -289,13 +368,17 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
         let mut file = BufWriter::new(out);
         writeln!(
             file,
-            "time_ns,esc_id,master_id,state,position_raw,velocity_raw,torque_raw,mos_c,winding_c"
+            "time_ns,esc_id,master_id,state,position_raw,velocity_raw,torque_raw,mos_c,winding_c,position_rad,velocity_rad_s,torque_nm"
         )?;
         for s in data {
             let f = s.f;
+            let [p, v, t] = s
+                .physical
+                .map(|v| v.map(|n| n.to_string()))
+                .unwrap_or_default();
             writeln!(
                 file,
-                "{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{p},{v},{t}",
                 s.time.as_nanos(),
                 f.motor.esc.as_raw(),
                 f.motor.master.as_raw(),
@@ -309,4 +392,62 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
         }
         file.flush()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn measured_limits_slope_and_non_overwriting_csv() {
+        let id = can::StandardId::new(1).unwrap();
+        let motor = Motor {
+            esc: id,
+            master: id,
+        };
+        let f = Feedback {
+            motor,
+            state: 1,
+            position: 0,
+            velocity: 4095,
+            torque: 0,
+            mos_celsius: 3,
+            winding_celsius: 4,
+        };
+        let mut w = Waveform::default();
+        let mut rows = [21, 22, 23].map(|rid| BatchRow {
+            rid,
+            result: RowResult::Read(10f32.to_le_bytes()),
+        });
+        w.register_limits(motor, &rows);
+        let p = physical(f, w.limits[&motor]);
+        assert_eq!(p, [-10., 10., -10.]);
+        rows[1].result = RowResult::Read(f32::NAN.to_le_bytes());
+        w.register_limits(motor, &rows);
+        assert!(w.limits.is_empty());
+        let a = Sample {
+            time: Duration::ZERO,
+            f,
+            physical: None,
+        };
+        let b = Sample {
+            time: Duration::from_secs(2),
+            f: Feedback { position: 20, ..f },
+            physical: Some(p),
+        };
+        assert_eq!(slope(a, a, 0), None);
+        assert_eq!(slope(b, a, 0), None);
+        assert_eq!(slope(a, b, 0), Some(10.));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wave.csv");
+        export(&path, &[a, b]).unwrap();
+        assert!(export(&path, &[]).is_err());
+        let rows = csv::Reader::from_path(path)
+            .unwrap()
+            .records()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(&rows[0][9], "");
+        assert_eq!(&rows[1][9], "-10");
+    }
 }

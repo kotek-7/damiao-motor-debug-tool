@@ -143,6 +143,7 @@ impl App {
                 }
                 ResultEvent::Batch(m, rows) => {
                     self.batch_active = false;
+                    self.waveform.register_limits(m, &rows);
                     self.status = self.batch.finish(m, rows);
                 }
                 ResultEvent::Failed(message) => {
