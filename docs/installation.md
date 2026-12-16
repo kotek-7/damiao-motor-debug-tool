@@ -1,0 +1,80 @@
+# Linuxへのインストール
+
+GitHub ReleasesではGUIとCLIを含む `dm-tool` を配布しています。バイナリはUbuntu 24.04でビルドしたx86_64用です。動作確認には `dm-tool --version` または下記のオフライン診断を使えます。
+
+以下のコマンドはv0.1.0用です。別の版を選ぶときは[リリース一覧](https://github.com/kotek-7/damiao-motor-debug-tool/releases)でタグとファイル名を確認してください。
+
+## Ubuntu・Fedora
+
+使用するシェルで次を実行します。
+
+```sh
+version=0.1.0
+base="https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v$version"
+asset="dm-tool-$version-linux-x86_64"
+curl -fLO "$base/SHA256SUMS"
+```
+
+**Ubuntu 24.04** ではdebを取得し、依存ライブラリと一緒にインストールします。
+
+```sh
+curl -fLO "$base/$asset.deb"
+grep -F "  $asset.deb" SHA256SUMS | sha256sum -c -
+sudo apt install "./$asset.deb"
+```
+
+**Fedora 44** では同じ手順でrpmを選びます。
+
+```sh
+curl -fLO "$base/$asset.rpm"
+grep -F "  $asset.rpm" SHA256SUMS | sha256sum -c -
+sudo dnf install "./$asset.rpm"
+```
+
+どちらもローカルファイルから導入します。新しい版へ更新するには、その版のパッケージを取得して同じインストール操作を実行します。削除は `sudo apt remove dm-tool` または `sudo dnf remove dm-tool` です。
+
+## mise
+
+GitHubバックエンドからLinux用アーカイブを指定します。次の例はカレントディレクトリのプロジェクトに登録します。
+
+```sh
+tool='github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]'
+mise use "$tool@0.1.0"
+mise exec -- dm-tool --version
+```
+
+更新は `mise use "$tool@新しい版"`、プロジェクト設定から外すには `mise unuse "$tool"` を実行します。インストール済みの版も削除する場合は `mise uninstall "$tool@0.1.0"` を使います。
+
+## Cargo
+
+タグに対応するソースからビルドします。Rust 1.100.1、Cリンカー、pkg-configを使用します。
+
+```sh
+cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag v0.1.0 --features gui dm-tool
+```
+
+CLIだけ必要な場合は `--features gui` を省略できます。更新はタグを替えて再度インストールし、削除は `cargo uninstall dm-tool` を実行します。
+
+## tar.gz
+
+前述の `version`、`base`、`asset` を設定したシェルで実行します。
+
+```sh
+curl -fLO "$base/$asset.tar.gz"
+curl -fLO "$base/SHA256SUMS"
+grep -F "  $asset.tar.gz" SHA256SUMS | sha256sum -c -
+mkdir -p "$asset"
+tar xzf "$asset.tar.gz" -C "$asset"
+"./$asset/dm-tool" --version
+```
+
+新版は別のディレクトリに展開できます。削除は展開ディレクトリを取り除きます。
+
+## 起動と動作環境
+
+```sh
+dm-tool feedback 002 1101234567892A35 011:002
+dm-tool gui
+```
+
+1行目はCAN接続を使わず、末尾に `MOS 42 °C winding 53 °C` と表示します。2行目はGUIを起動します。GUIはX11またはWaylandのグラフィカルセッション、OpenGL/EGL・表示ドライバ、XKBのライブラリを使用します。SocketCANの列挙にはiproute2が必要です。miseやtar.gzで導入する場合、これらはOS側で用意してください。配布バイナリの対象はglibc 2.39以降です。

@@ -6,14 +6,21 @@ DAMIAOモーターの設定値とCAN通信を調べるLinux向けの診断ツー
 
 *模擬通信で取得したMOS温度と巻線温度。CAN ID `003` の受信履歴を画面下部に表示しています。*
 
-## GUIを起動する
+## インストールと起動
 
-LinuxとRust 1.100.1で動作を確認しています。ビルドにはCリンカーとpkg-config、GUIの表示にはOpenGL、CANデバイスの列挙にはiproute2の `ip` が必要です。
+Linux x86_64向けの配布物にはGUIとCLIが入っています。Ubuntuはdeb、Fedoraはrpmで表示ライブラリもまとめて導入できます。miseで版を切り替えたい場合や、Cargoでソースからビルドしたい場合は次のコマンドを使えます。
+
+| 方法 | インストール |
+|---|---|
+| Ubuntu 24.04 | [debを取得](https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v0.1.0/dm-tool-0.1.0-linux-x86_64.deb)し、ダウンロード先で `sudo apt install ./dm-tool-0.1.0-linux-x86_64.deb` |
+| Fedora 44 | [rpmを取得](https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v0.1.0/dm-tool-0.1.0-linux-x86_64.rpm)し、ダウンロード先で `sudo dnf install ./dm-tool-0.1.0-linux-x86_64.rpm` |
+| mise | `mise use 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz]@0.1.0'` |
+| Cargo | `cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag v0.1.0 --features gui dm-tool` |
+
+GUIはOpenGLを利用できるX11またはWayland環境で動作します。CANデバイスの列挙にはiproute2の `ip` が必要です。[チェックサムの照合・tar.gz・更新と削除](docs/installation.md)
 
 ```sh
-git clone https://github.com/kotek-7/damiao-motor-debug-tool.git
-cd damiao-motor-debug-tool
-cargo run --locked -p dm-tool --features gui -- gui
+dm-tool gui
 ```
 
 **CAN devices** で起動済みのvcanを選び、**Connect → Discover** で応答したモーターを探します。**Registers** に並ぶ **ESC** はモーターのID、**Master** は応答のCAN IDです。調べたい組を選んでください。
@@ -45,7 +52,7 @@ cargo run --locked -p dm-tool --features gui -- gui
 CAN接続を開かずに、ログに残った8バイトのフィードバックを読み解けます。次の例は、受信ID `002`、データ `1101234567892A35` を、対象候補 `ESC_ID:MASTER_ID` と照合します。
 
 ```sh
-cargo run --locked -q -p dm-tool -- feedback 002 1101234567892A35 011:002
+dm-tool feedback 002 1101234567892A35 011:002
 ```
 
 ```text
