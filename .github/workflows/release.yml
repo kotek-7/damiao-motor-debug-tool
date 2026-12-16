@@ -121,13 +121,14 @@ jobs:
           (cd dist/assets && sha256sum -c SHA256SUMS)
           dist/stage/dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C'
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth x11-utils libgl1-mesa-dri
+          sudo apt-get install -y xvfb xauth x11-utils libgl1-mesa-dri ./dist/assets/*.deb
           # The PID is local to the private X server session.
           # shellcheck disable=SC2016
           xvfb-run -a bash -ec '
-            LIBGL_ALWAYS_SOFTWARE=1 dist/stage/dm-tool gui & pid=$!
+            LIBGL_ALWAYS_SOFTWARE=1 /usr/bin/dm-tool gui & pid=$!
             trap "kill $pid || true" EXIT
             for i in {1..30}; do
+              kill -0 "$pid"
               xwininfo -root -tree | grep -F "DAMIAO Motor Debug Tool" && exit 0
               sleep 1
             done
