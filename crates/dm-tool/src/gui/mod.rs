@@ -14,7 +14,11 @@ use worker::{Command, Record, ResultEvent, Worker};
 
 pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([720.0, 600.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_app_id("damiao-motor-debug-tool")
+            .with_inner_size([720.0, 680.0]),
+        // 窓の寸法は倍率の復元前に適用され、拡大時は起動のたびに縮む。
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native(
@@ -25,52 +29,50 @@ pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
             cc.egui_ctx.global_style_mut(appearance::configure);
             let mut app = App::new(Source::from_arg(vcan));
             app.refresh_devices();
-            if let Some(path) = preference_path()
-                && let Ok(saved) = std::fs::read_to_string(path)
-            {
-                let mut lines = saved.lines();
-                app.zoom = valid_zoom(lines.next());
-                app.waveform.visible = visible_samples(lines.next());
-                cc.egui_ctx.set_zoom_factor(app.zoom);
-            }
+            let saved = cc
+                .storage
+                .and_then(|storage| eframe::get_value::<Preferences>(storage, eframe::APP_KEY))
+                .unwrap_or_default()
+                .validated();
+            app.zoom = saved.zoom;
+            app.waveform.visible = saved.visible_samples;
+            cc.egui_ctx.set_zoom_factor(app.zoom);
             Ok(Box::new(app))
         }),
     )
     .map_err(|e| e.to_string())
 }
 
-fn preference_path() -> Option<std::path::PathBuf> {
-    let root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-        })?;
-    Some(root.join("damiao-motor-debug-tool/display"))
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Preferences {
+    zoom: f32,
+    visible_samples: usize,
 }
-fn save_display(path: &std::path::Path, zoom: f32, visible: usize) -> std::io::Result<()> {
-    use std::io::Write;
-    let dir = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("invalid settings path"))?;
-    std::fs::create_dir_all(dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(file, "{zoom}\n{visible}")?;
-    file.flush()?;
-    file.persist(path)?;
-    Ok(())
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            visible_samples: 100,
+        }
+    }
 }
-fn valid_zoom(saved: Option<&str>) -> f32 {
-    saved
-        .and_then(|s| s.parse().ok())
-        .filter(|v| (0.75..=3.).contains(v))
-        .unwrap_or(1.)
-}
-fn visible_samples(saved: Option<&str>) -> usize {
-    saved
-        .and_then(|s| s.parse().ok())
-        .filter(|v| matches!(v, 25 | 100 | 500 | 4096))
-        .unwrap_or(100)
+impl Preferences {
+    fn validated(self) -> Self {
+        let default = Self::default();
+        Self {
+            zoom: if (0.75..=3.).contains(&self.zoom) {
+                self.zoom
+            } else {
+                default.zoom
+            },
+            visible_samples: if waveform::VISIBLE_SAMPLES.contains(&self.visible_samples) {
+                self.visible_samples
+            } else {
+                default.visible_samples
+            },
+        }
+    }
 }
 #[derive(Clone, PartialEq)]
 enum Source {
@@ -306,11 +308,11 @@ impl App {
                 }
                 ResultEvent::Value(m, r, v) => {
                     self.value = Some((m, r, v));
-                    if r == CurrentBandwidth::RID {
-                        self.edit = f32::from_le_bytes(v).to_string();
                     if let Some(batch) = self.batches.get_mut(&m) {
                         batch.update(r, v);
                     }
+                    if r == CurrentBandwidth::RID {
+                        self.edit = f32::from_le_bytes(v).to_string();
                     }
                     self.status = "Read complete".into();
                 }
@@ -599,15 +601,6 @@ impl App {
                 }
             }
         });
-        if ui.button("Save display preferences").clicked() {
-            self.status = match preference_path()
-                .ok_or_else(|| std::io::Error::other("settings directory unavailable"))
-                .and_then(|p| save_display(&p, self.zoom, self.waveform.visible))
-            {
-                Ok(()) => "Display preferences saved".into(),
-                Err(e) => format!("Failed: {e}"),
-            };
-        }
         ui.collapsing("About and licenses", |ui| {
             ui.label(format!(
                 "DAMIAO Motor Debug Tool {} · MIT",
@@ -687,6 +680,17 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let preferences = Preferences {
+            zoom: self.zoom,
+            visible_samples: self.waveform.visible,
+        };
+        eframe::set_value(storage, eframe::APP_KEY, &preferences);
+    }
+    // 折りたたみや絞り込みの状態は、次の診断に持ち越さない。
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
         self.zoom = ui.ctx().zoom_factor();
@@ -781,17 +785,19 @@ fn save_new(
 
 #[cfg(test)]
 #[test]
-fn damaged_preferences_fall_back_to_display_defaults() {
-    for input in [None, Some("NaN"), Some("inf"), Some("0"), Some("invalid")] {
-        assert_eq!(valid_zoom(input), 1.);
-        assert_eq!(visible_samples(input), 100);
+fn invalid_preferences_fall_back_to_display_defaults() {
+    for zoom in [f32::NAN, f32::INFINITY, 0., -1., 10.] {
+        let saved = Preferences {
+            zoom,
+            visible_samples: 7,
+        };
+        assert_eq!(saved.validated(), Preferences::default());
     }
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("display");
-    save_display(&file, 2., 500).unwrap();
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "2\n500\n");
-    assert_eq!(valid_zoom(Some("2")), 2.);
-    assert_eq!(visible_samples(Some("4096")), 4096);
+    let chosen = Preferences {
+        zoom: 2.,
+        visible_samples: 4096,
+    };
+    assert_eq!(chosen.validated(), chosen);
     let mut app = App::new(Source::Simulation);
     app.zoom = 2.;
     app.waveform.visible = 500;
