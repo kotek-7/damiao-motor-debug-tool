@@ -45,6 +45,6 @@ ESC 011 state 1 position 291 velocity 1110 torque 1929 (raw) MOS 42 °C winding 
 | 温度や速度はいつ変わったか | **Periodic transmission and waveforms → Request status** で間隔と回数を設定します。系列と点を選ぶと時刻・値・状態を読めます。範囲選択で勾配の比較とCSV保存ができます。 |
 | 送信した要求に応答があるか | **CAN traffic → Filters and export** で応答IDを絞ります。TX requestは送信要求、TX echoは送信エコーです。RX行のデータを波形と照合してください。 |
 
-v0.1.0では、探索をやり直す前に通信履歴を保存してください。開発版（main）では **Registers**、**Waveforms**、**CAN traffic** を切り替えて操作します。**Reconnect and rescan** で再探索した後は **CAN traffic → Traffic session** から前回の履歴を選んで保存できます。周期を止める操作、モーターへの無効化要求、通信の切断はそれぞれ独立しています。
+v0.1.0では、探索をやり直す前に通信履歴を保存してください。開発版（main）では **Registers**、**Waveforms**、**CAN traffic** を切り替えて操作します。一括読出に失敗した場合、**Inspect failed registers** で該当行を確認できます。ゲインは失敗行の絞り込みを解除し、**Edit gains** で編集します。**Reconnect and rescan** で再探索した後は **CAN traffic → Traffic session** から前回の履歴を選んで保存できます。周期を止める操作、モーターへの無効化要求、通信の切断はそれぞれ独立しています。
 
 [CAN通信仕様とレジスタ辞書](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/can-protocol.md) · [機種・ファームウェア別の対応](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/firmware-history.md)
