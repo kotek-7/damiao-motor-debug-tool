@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the candidate files before any GitHub release is published.
 set -euo pipefail
-assets=$(realpath "${1:-dist/assets}")
+assets=$(realpath "${1:?pass the candidate asset directory}")
 (cd "$assets" && sha256sum -c SHA256SUMS)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
