@@ -82,6 +82,12 @@ cargo test --locked -p dm-tool --features gui text_boundaries -- --nocapture
 
 全機能ビルドの通常試験39件とfmt・Clippy（警告をエラー化）・buildが成功した。専用環境を要する7件は通常実行から除外し、QEMUゲスト内で別プロセス用の補助テストを含めて実行した。ホスト側のCAN設定は変更していない。
 
+## Linux 配布物の導入試験
+
+v0.1.0 の公開ファイルを匿名で取得し、Ubuntu 24.04 の apt、Fedora 44 の dnf、mise、Cargo の Git タグ指定、tar.gz の各経路で起動を確認した。共通のフィードバックフレームを読むと、MOS 温度は 42 °C、巻線温度は 53 °C になった。apt・dnf・mise・Cargo では削除操作も実行した。
+
+deb・rpm・tar.gz は SHA256SUMS と一致した。Ubuntu では deb が宣言する依存ライブラリを導入し、Xvfb 上で GUI ウィンドウが開くことを確認した。[試験ログ](https://github.com/kotek-7/damiao-motor-debug-tool/actions/runs/49782933270) · [導入方法](installation.md)
+
 ## 残る受入条件
 
 - 実機が必要な項目は、実バスの速度・FD/BRS・バス占有率、速度指令の周期許容差、負荷下の駆動・停止・温度、再給電後の設定保持、FW別の応答方式。
