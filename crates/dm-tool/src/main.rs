@@ -36,67 +36,103 @@ struct FrameArgs {
 #[derive(Subcommand)]
 enum Command {
     /// Decode a captured status frame without opening a CAN interface.
+    #[command(after_help = "Example: dm-tool feedback 002 1101234567892A35 011:002")]
     Feedback {
+        /// Received standard CAN ID (hex).
         rx_id: String,
+        /// Eight payload bytes as sixteen hexadecimal digits.
         bytes: String,
+        /// Known motor and response ID pairs (hexadecimal).
         #[arg(required = true, value_name = "ESC_ID:MASTER_ID")]
         targets: Vec<String>,
     },
     /// Preview a register request and optionally verify a captured reply (hex).
+    #[command(after_help = "Example: dm-tool read-register 011 003 0E")]
     ReadRegister {
+        /// Motor CAN ID (hex).
         esc: String,
+        /// Response CAN ID (hex).
         master: String,
+        /// Register ID (hex).
         rid: String,
+        /// Captured response ID and payload to verify (hex).
         #[arg(num_args = 2, value_names = ["RX_ID", "RX_DATA"])]
         rx: Vec<String>,
     },
     /// Inspect a CAN frame without transmitting it.
+    #[command(after_help = "Example: dm-tool preview-frame std 123 classic 2 00FF")]
     PreviewFrame(FrameArgs),
     #[cfg(feature = "gui")]
     /// Open the graphical diagnostics tool.
-    Gui { interface: Option<String> },
+    #[command(after_help = "Example: dm-tool gui")]
+    Gui {
+        /// CAN link to select at startup.
+        interface: Option<String>,
+    },
     #[cfg(target_os = "linux")]
     /// List CAN interfaces and their capabilities.
+    #[command(after_help = "Example: dm-tool interfaces --details")]
     Interfaces {
+        /// Also show the link kind and configured bit rates.
         #[arg(long)]
         details: bool,
     },
     #[cfg(target_os = "linux")]
     /// Run the motor peer on a virtual CAN link.
+    #[command(after_help = "Example: dm-tool simulate-vcan vcan0 --distinct-masters")]
     SimulateVcan {
+        /// Virtual CAN link name.
         name: String,
+        /// Assign separate response IDs to the two simulated motors.
         #[arg(long)]
         distinct_masters: bool,
     },
     #[cfg(target_os = "linux")]
     /// Submit one frame to a virtual CAN link.
+    #[command(after_help = "Example: dm-tool send-vcan vcan0 std 123 classic 2 00FF")]
     SendVcan {
+        /// Virtual CAN link name.
         name: String,
         #[command(flatten)]
         frame: FrameArgs,
     },
     #[cfg(target_os = "linux")]
     /// Play queued frames on a virtual CAN link.
+    #[command(after_help = "Example: dm-tool queue-vcan vcan0 frames.txt 2 100")]
     QueueVcan {
+        /// Virtual CAN link name.
         name: String,
+        /// Text file with one frame per line: WIDTH ID KIND LENGTH [BYTES].
         path: String,
+        /// Number of passes (decimal).
         count: String,
+        /// Delay in milliseconds (decimal).
         interval_ms: String,
     },
     #[cfg(target_os = "linux")]
     /// Read a hexadecimal register on a virtual CAN link.
+    #[command(after_help = "Example: dm-tool read-vcan vcan0 011 003 0E")]
     ReadVcan {
+        /// Virtual CAN link name.
         name: String,
+        /// Motor CAN ID (hex).
         esc: String,
+        /// Response CAN ID (hex).
         master: String,
+        /// Register ID (hex).
         rid: String,
     },
     #[cfg(target_os = "linux")]
     /// Set and verify I_BW on a virtual CAN link.
+    #[command(after_help = "Example: dm-tool set-bandwidth-vcan vcan0 011 003 1500")]
     SetBandwidthVcan {
+        /// Virtual CAN link name.
         name: String,
+        /// Motor CAN ID (hex).
         esc: String,
+        /// Response CAN ID (hex).
         master: String,
+        /// Bandwidth value from 100 to 10000 (decimal).
         input: String,
     },
 }
