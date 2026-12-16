@@ -23,6 +23,19 @@ fn physical(f: Feedback, limits: [f64; 3]) -> [f64; 3] {
     let max = [65535., 4095., 4095.];
     std::array::from_fn(|i| (2. * f64::from(raw[i]) / max[i] - 1.) * limits[i])
 }
+fn nearest(data: &[Sample], t: f64) -> usize {
+    let right = data.partition_point(|s| s.time.as_secs_f64() < t);
+    if right == 0 {
+        return 0;
+    }
+    if right == data.len()
+        || t - data[right - 1].time.as_secs_f64() <= data[right].time.as_secs_f64() - t
+    {
+        right - 1
+    } else {
+        right
+    }
+}
 fn slope(start: Sample, end: Sample, index: usize) -> Option<f64> {
     let dt = end.time.checked_sub(start.time)?.as_secs_f64();
     (dt > 0.).then(|| (f64::from(values(end.f)[index]) - f64::from(values(start.f)[index])) / dt)
@@ -249,11 +262,24 @@ impl Waveform {
             }
         });
         let range = &data[data.len().saturating_sub(self.visible)..];
-        Plot::new(("feedback", m.esc.as_raw(), m.master.as_raw(), self.visible))
+        let plot = Plot::new(("feedback", m.esc.as_raw(), m.master.as_raw(), self.visible))
             .height(180.)
+            .allow_drag(false)
+            .sense(egui::Sense::click_and_drag())
             .legend(Legend::default())
             .x_axis_label("Time (s)")
             .show(ui, |plot| {
+                if let Some(t) = self.anchor {
+                    plot.vline(egui_plot::VLine::new("Range start", t.as_secs_f64()));
+                }
+                if !self.follow
+                    && let Some(point) = data.get(self.cursor)
+                {
+                    plot.vline(
+                        egui_plot::VLine::new("Selected sample", point.time.as_secs_f64())
+                            .style(LineStyle::dashed_dense()),
+                    );
+                }
                 for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
                     let points: Vec<[f64; 2]> = range
                         .iter()
@@ -269,6 +295,22 @@ impl Waveform {
                     plot.line(Line::new(*name, points).style(style));
                 }
             });
+        let index =
+            |p| data.len() - range.len() + nearest(range, plot.transform.value_from_position(p).x);
+        let primary = egui::PointerButton::Primary;
+        if plot.response.drag_started_by(primary)
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.anchor = Some(data[index(pos)].time);
+        }
+        if (plot.response.clicked_by(primary)
+            || plot.response.dragged_by(primary)
+            || plot.response.drag_stopped_by(primary))
+            && let Some(p) = plot.response.interact_pointer_pos()
+        {
+            self.cursor = index(p);
+            self.follow = false;
+        }
         self.cursor = if self.follow {
             data.len() - 1
         } else {
@@ -434,6 +476,9 @@ mod tests {
             f: Feedback { position: 20, ..f },
             physical: Some(p),
         };
+        for (t, expected) in [(-1., 0), (0.5, 0), (1., 0), (1.5, 1), (4., 1)] {
+            assert_eq!(nearest(&[a, b], t), expected);
+        }
         assert_eq!(slope(a, a, 0), None);
         assert_eq!(slope(b, a, 0), None);
         assert_eq!(slope(a, b, 0), Some(10.));
