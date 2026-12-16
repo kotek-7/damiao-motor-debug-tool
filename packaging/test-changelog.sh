@@ -30,5 +30,5 @@ grep -F 'Show temperature' notes
 test "$(grep -c 'Restore selection' notes)" = 1
 grep -F '&#91;link]' notes
 grep -F '&lt;img&gt;' notes
-! grep -Eq 'Initial display|internal test log|@someone|chore:' notes
+if grep -Eq 'Initial display|internal test log|@someone|chore:' notes; then exit 1; fi
 test ! -e sentinel

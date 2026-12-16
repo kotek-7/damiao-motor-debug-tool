@@ -23,10 +23,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          set -eu
+          set -euo pipefail
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$SHA" ]] || exit 0
-          if gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" |
-             jq -e --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" 'any(.[]; .merged_at and .base.ref == "main" and .merge_commit_sha == $sha and .head.repo.full_name == $repo and .user.login == "github-actions[bot]" and (.head.ref | startswith("release-plz-")))'; then
+          pulls=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls")
+          if jq -e --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" 'any(.[]; .merged_at and .base.ref == "main" and .merge_commit_sha == $sha and .head.repo.full_name == $repo and .user.login == "github-actions[bot]" and (.head.ref | startswith("release-plz-")))' <<< "$pulls"; then
             echo 'operation=release' >> "$GITHUB_OUTPUT"
           else
             echo 'operation=release-pr' >> "$GITHUB_OUTPUT"
@@ -110,7 +110,7 @@ jobs:
             git merge-base --is-ancestor "$previous" "$SHA"
             range="$previous..$SHA"
           fi
-          git-cliff --config cliff.toml --tag-pattern "^($previous|$tag)$" --strip header "$range" > "$RUNNER_TEMP/notes.md"
+          git-cliff --config cliff.toml --tag-pattern "^(${previous//./[.]}|${tag//./[.]})$" --strip header "$range" > "$RUNNER_TEMP/notes.md"
           echo >> "$RUNNER_TEMP/notes.md"
           echo "[この版の導入手順](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/installation.md)" >> "$RUNNER_TEMP/notes.md"
           gh release upload "$tag" dist/assets/* --clobber
