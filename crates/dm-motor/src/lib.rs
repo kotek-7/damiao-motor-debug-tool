@@ -65,3 +65,8 @@ pub use bandwidth::{CurrentBandwidth, VerificationError};
 
 mod feedback;
 pub use feedback::{Feedback, FeedbackError};
+
+mod batch;
+pub use batch::{
+    BULK_RIDS, BatchRow, DuplicateRegister, GainEdit, RowResult, register_name, register_text,
+};

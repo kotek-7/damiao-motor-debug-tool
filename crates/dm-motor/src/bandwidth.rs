@@ -27,8 +27,8 @@ pub enum VerificationError {
 impl fmt::Display for VerificationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BeforeWrite(e) => write!(f, "failed to read current I_BW: {e}"),
-            Self::InvalidCurrent(v) => write!(f, "current I_BW is invalid: {v:02X?}"),
+            Self::BeforeWrite(e) => write!(f, "failed to read current register value: {e}"),
+            Self::InvalidCurrent(v) => write!(f, "current register value is invalid: {v:02X?}"),
             Self::Write(e) => write!(f, "write unconfirmed: {e}"),
             Self::EchoMismatch(v) => write!(f, "write echo differs: {v:02X?}"),
             Self::Readback(e) => write!(f, "write acknowledged, readback failed: {e}"),
@@ -48,28 +48,14 @@ impl<C: Channel> Controller<C> {
         motor: Motor,
         bandwidth: CurrentBandwidth,
         deadline: Instant,
-        mut trace: impl FnMut(Traffic),
+        trace: impl FnMut(Traffic),
     ) -> Result<[u8; 4], VerificationError> {
-        let reg = motor.read(CurrentBandwidth::RID);
-        let previous = self
-            .read(reg, deadline, &mut trace)
-            .map_err(VerificationError::BeforeWrite)?;
-        if CurrentBandwidth::new(f32::from_le_bytes(previous)).is_none() {
-            return Err(VerificationError::InvalidCurrent(previous));
-        }
-        let value = bandwidth.value().to_le_bytes();
-        let echo = self
-            .exchange(reg, 0x55, value, deadline, &mut trace)
-            .map_err(VerificationError::Write)?;
-        if echo != value {
-            return Err(VerificationError::EchoMismatch(echo));
-        }
-        let verified = self
-            .read(reg, deadline, trace)
-            .map_err(VerificationError::Readback)?;
-        if verified != value {
-            return Err(VerificationError::ReadbackMismatch(verified));
-        }
-        Ok(previous)
+        self.verify_gain(
+            motor,
+            crate::GainEdit::new(CurrentBandwidth::RID, bandwidth.value())
+                .expect("validated bandwidth"),
+            deadline,
+            trace,
+        )
     }
 }
