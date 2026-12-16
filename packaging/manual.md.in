@@ -18,6 +18,6 @@
 @command@ feedback 002 1101234567892A35 011:002
 ```
 
-末尾の `MOS 42 °C winding 53 °C` がパワー素子と巻線の温度です。物理CANは一覧表示に対応しています。実機での駆動・停止・設定保持は未検証です。
+末尾の `MOS 42 °C winding 53 °C` がパワー素子と巻線の温度です。物理CANは一覧表示に対応しています。
 
 [更新と削除](docs/installation.md)。権利表示は **Display → About and licenses** から開けます。

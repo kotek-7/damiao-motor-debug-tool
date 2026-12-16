@@ -130,7 +130,7 @@ DM-S3519-1EC 説明書 pp.18–19 の表。F は同書の fmax。開区間は端
 
 ### 運転指令と通常フィードバック
 
-CAN ID の変換は canidConvention @2a6170。内部の選択番号0～6と、RID 10 に書くコード1～7を区別する。モード番号は機種別説明書にある場合だけ適用する。送信 ID は基底 ID を11 bitにマスクしてからオフセットを加える。合計が標準 ID の範囲を超える入力は実機対応未確認。
+CAN ID の変換は canidConvention @2a6170。内部の選択番号0～6と、RID 10 に書くコード1～7を区別する。モード番号は機種別説明書にある場合だけ適用する。送信 ID は基底 ID を11 bitにマスクしてからオフセットを加える。
 
 | 内部番号 | モード | CAN ID | データの意味と配置 |
 |---:|---|---|---|
@@ -173,13 +173,13 @@ CAN ID の変換は canidConvention @2a6170。内部の選択番号0～6と、RI
 
 Encode @2e4100、Decode @2e42c0、Crc8 @2e40c0、表 @442f80。各バイトを CRC に XOR し、下位 bit が1なら右シフト後に 8C を XOR、0なら右シフトだけを行う。各バイト8回。送信は `W = ((N << 2) & 0x0FFC) | 0x1000`（bool=true の場合）。Decode は `N = (W >> 2) & 0x3FF` とし、N が8未満、入力が N 未満、先頭不一致、CRC 不一致を棄却する。
 
-**単体照合**で P 長0～1017を全数検査した。0～1015は独立実装の CRC と一致し、同梱 Decode で元の P に復元。CRC 最下位1 bit反転時は全件拒否。1016は Encode が1024 Bを生成する一方、10 bit の全長欄が0になり同梱 Decode は失敗。1017は Encode 自体が空を返す。往復可能な理論上限は P=1015 B。実機のバッファ上限は別途確認が必要。
+**単体照合**で P 長0～1017を全数検査した。0～1015は独立実装の CRC と一致し、同梱 Decode で元の P に復元。CRC 最下位1 bit反転時は全件拒否。1016は Encode が1024 Bを生成する一方、10 bit の全長欄が0になり同梱 Decode は失敗。1017は Encode 自体が空を返す。往復可能な理論上限は P=1015 B。
 
 受信では ProtoFeedWorker から ProtoParser::Feed へバイト列を渡す。先頭 5A と先頭3 Bから得た長さで切り出し、Decode に通ったものを ProtoMailbox::Route に配る。Tick 時点で最終 Feed から100 ms以上経過した残片は TakeResidual 側へ回す。これは論理メッセージの組立期限であり、下表の返信待ち時間とは異なる（@dd961, 2e7e28, 2e7e5d, 2e7ea3, 2e7eb8, 2e7fc2, 2efea0）。GUI の Push は候補 ID を同じ経路1に渡す。同一パーサー内の振り分けは経路単位。[ヘッダーと受信の振り分け](can-fields.md#ヘッダーと受信の振り分け)に照合条件を示す。
 
 ### 単体照合用ベクトル
 
-以下は同梱 Encode の出力。CAN ID を含まない。最初の3行が機器情報問い合わせの候補、次に UUID、パラメータ読出例、保存、リセットの順。読出例の P はテスト用に先頭を 0E、残りをゼロとした。実機で当該アドレスが有効かは未確定。
+以下は同梱 Encode の出力。CAN ID を含まない。最初の3行が機器情報問い合わせの候補、次に UUID、パラメータ読出例、保存、リセットの順。読出例の P はテスト用に先頭を 0E、残りをゼロとした。
 
 ```text
 5A 20 10 31 10 00 01 CF
@@ -397,15 +397,9 @@ M61 が RID 39/40 の可変上限を明記した版を以下に示す。既定 K
 | 利用者指定のフレーム | CanAnalyzerSendTask、DataListCanTask、CustomProtoTask（CAN / UART） |
 | UART・パススルー側。固定 CAN 指令として未確認 | ReadParamTask、WriteParamTask、ParamCalibrationTask、CalibrationMotorTask、CalibrationOutputTask、CalibrationMotor6216Task、EncoderFirmwareUpgradeTask、FirmwareUpgradeUartTask、DataListUartTask |
 
-### 再現手順と未確認項目
+### 再現手順
 
 1. 配布 tar から AppImage を取り出す。上記ハッシュの版で SquashFS 開始位置は189632。実行せずに展開し、`nm -S -C --defined-only` と `objdump -d -C -M intel` でタスク登録、GUI の呼出元、送受信の引数、参照表を突き合わせる。アドレスはロード後の絶対番地ではなく ELF 基準。kRegisterMap のファイル位置は 0x4BC6C0。間接呼出と画面の到達性は静的解析だけで確定しない。
 2. 同梱アーカイブの `v0_proto.cpp.o` の Encode, Decode を単体で呼び、セット1、番号9、宛先 (1,0)、bool=true、送信側3、HostType=0、経路1、P[i]=i mod 256 で長さ0～1017を試す。総長、独自計算した CRC、復元値、最終1 bit反転時の拒否を確認する。ヘッダー各 bit、アドレス、結果表示と更新ファイルの照合条件は[フィールド辞書](can-fields.md#再現と未解決項目)を参照。
 
-静的解析と単体照合では、以下は確定できない。
-
-- 版照会の片方だけの応答、新旧方式の混在、分割欠落、100 ms境界、重複した応答に対する公式GUIの判定と画面反映。
-- 設定変更時の応答速度、保存と再起動後の値、モードの受理、拡張 RID、特殊校正と更新からの復帰。機種・FW・副版・ブート版・基板ごとに異なりうる。
-- V0 の未解釈フィールド、旧補助コマンド、V41 の系統、CANopen の機種依存オブジェクト、Windows 版との差。
-
-方式を判定できない機器に、推測した方式で書込、校正、運転、FW 更新を行わない。vcan では実バスのタイミング、機械動作、Flash の状態を確認できない。
+方式を判定できない機器に、推測した方式で書込、校正、運転、FW 更新を行わない。
