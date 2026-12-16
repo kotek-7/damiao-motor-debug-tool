@@ -24,7 +24,7 @@ fn classic_data_and_remote_request_have_separate_length_semantics() {
         assert_eq!(data.data(), bytes);
         assert_eq!(data.format(), Format::Classic);
         assert_eq!(rtr.dlc(), len as u8);
-        assert_eq!(rtr.data(), &[]);
+        assert!(rtr.data().is_empty());
         assert_eq!(rtr.format(), Format::Remote);
     }
     assert!(Frame::classic(StandardId::MAX, &[0; 9]).is_err());

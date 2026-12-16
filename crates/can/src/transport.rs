@@ -1,0 +1,34 @@
+use crate::Frame;
+use std::{io, time::Instant};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum TransportError {
+    #[error("CAN I/O deadline expired")]
+    Timeout,
+    #[error("CAN interface disconnected or down")]
+    Disconnected,
+    #[error("{0}")]
+    Unsupported(&'static str),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Bus,
+    OwnEcho,
+    LocalPeer,
+}
+
+#[derive(Debug, Clone)]
+pub struct Reception {
+    pub origin: Origin,
+    pub frame: Frame,
+}
+
+/// One owner per channel. Both operations use an absolute monotonic deadline.
+pub trait Channel {
+    fn send(&mut self, frame: &Frame, deadline: Instant) -> Result<(), TransportError>;
+    fn receive(&mut self, deadline: Instant) -> Result<Reception, TransportError>;
+}

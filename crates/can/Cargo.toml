@@ -6,3 +6,10 @@ publish.workspace = true
 
 [dependencies]
 embedded-can.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+socketcan.workspace = true
+nix.workspace = true
+serde.workspace = true
+serde_json.workspace = true

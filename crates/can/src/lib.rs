@@ -84,3 +84,10 @@ impl Frame {
         &self.data[..DLC_LENGTHS[self.dlc as usize]]
     }
 }
+
+mod transport;
+pub use transport::*;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{Connection, Interface, interfaces};
