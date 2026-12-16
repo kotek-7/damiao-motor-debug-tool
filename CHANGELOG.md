@@ -1,4 +1,16 @@
 # Changelog
+## [0.5.0](https://github.com/kotek-7/damiao-motor-debug-tool/compare/v0.4.0...v0.5.0)
+
+### 修正
+
+- 一括読出の一部が失敗しても読み取れた値を表示し、モーターを切り替えても結果を保持
+- CAN受信履歴の絞り込みで、項目名を対応する入力欄の左に配置
+- 波形画面の操作欄をまとめ、選択した点の値を初期サイズの窓内に表示
+
+### 新機能
+
+- 表示倍率と波形の表示点数を終了時に自動保存
+
 ## [0.4.0](https://github.com/kotek-7/damiao-motor-debug-tool/compare/v0.2.0...v0.4.0)
 
 ### 修正
