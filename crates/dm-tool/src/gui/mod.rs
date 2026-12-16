@@ -607,30 +607,28 @@ impl App {
                 env!("CARGO_PKG_VERSION")
             ));
             let executable = std::env::current_exe().ok();
-            let tag = concat!(
-                "https://github.com/kotek-7/damiao-motor-debug-tool/",
-                "blob/v",
-                env!("CARGO_PKG_VERSION"),
-                "/"
-            );
-            for (label, file, installed, source) in [
+            let repository = "https://github.com/kotek-7/damiao-motor-debug-tool";
+            let version = env!("CARGO_PKG_VERSION");
+            for (label, file, installed, published) in [
                 (
                     "User manual",
                     "README.md",
                     "/usr/share/dm-tool/README.md",
-                    "README.md",
+                    format!("{repository}/blob/v{version}/README.md"),
                 ),
                 (
                     "MIT license",
                     "LICENSE",
                     "/usr/share/licenses/dm-tool/LICENSE",
-                    "LICENSE",
+                    format!("{repository}/blob/v{version}/LICENSE"),
                 ),
                 (
                     "Third-party notices",
                     "THIRD-PARTY.txt",
                     "/usr/share/licenses/dm-tool/THIRD-PARTY.txt",
-                    "packaging/licenses",
+                    format!(
+                        "{repository}/releases/download/v{version}/dm-tool-{version}-third-party.txt"
+                    ),
                 ),
             ] {
                 let local = executable
@@ -645,7 +643,7 @@ impl App {
                         path.is_file().then_some(path)
                     });
                 if ui.link(label).clicked() {
-                    let destination = local.unwrap_or_else(|| format!("{tag}{source}").into());
+                    let destination = local.unwrap_or_else(|| published.into());
                     if let Err(error) = open::that_detached(destination) {
                         self.status = format!("Could not open {label}: {error}");
                     }

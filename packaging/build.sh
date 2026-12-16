@@ -11,7 +11,8 @@ cp docs/installation.md docs/vcan.md dist/stage/docs/
 sed 's|@command@|./dm-tool|g' packaging/manual.md.in > dist/stage/README.md
 sed 's|@command@|dm-tool|g' packaging/manual.md.in > dist/stage/system-manual.md
 cp docs/images/gui-waveforms.png dist/stage/docs/images/
-python3 packaging/third-party.py dist/stage/THIRD-PARTY.txt
+cargo about generate --locked --fail --manifest-path crates/dm-tool/Cargo.toml --config about.toml \
+    --features gui --output-file dist/stage/THIRD-PARTY.txt packaging/third-party.hbs
 bash packaging/check-notices.sh dist/stage/THIRD-PARTY.txt
 
 dist build --artifacts=local --tag "v$VERSION"
@@ -20,7 +21,9 @@ archive=dm-tool-x86_64-unknown-linux-gnu.tar.gz
 base="dm-tool-${VERSION}-linux-x86_64"
 cp "target/distrib/$archive" "$assets/$base.tar.gz"
 tar -xzf "target/distrib/$archive" --strip-components=1 -C dist/stage "dm-tool-x86_64-unknown-linux-gnu/dm-tool"
+# cargo installで導入した版のGUIは、この公開ファイルを開く。
+cp dist/stage/THIRD-PARTY.txt "$assets/dm-tool-$VERSION-third-party.txt"
 for format in deb rpm; do
     nfpm package --config packaging/nfpm.yaml --packager "$format" --target "$assets/$base.$format"
 done
-(cd "$assets" && sha256sum "$base".{deb,rpm,tar.gz} > SHA256SUMS)
+(cd "$assets" && sha256sum "$base".{deb,rpm,tar.gz} "dm-tool-$VERSION-third-party.txt" > SHA256SUMS)

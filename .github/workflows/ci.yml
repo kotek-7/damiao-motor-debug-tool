@@ -66,6 +66,9 @@ jobs:
           echo '494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  nfpm_2.49.2_Linux_x86_64.tar.gz' | sha256sum -c -
           tar xzf nfpm_2.49.2_Linux_x86_64.tar.gz nfpm
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
+        with:
+          tool: cargo-about@0.9.3
       - run: bash packaging/build.sh "$RUNNER_TEMP/distribution"
       - run: bash packaging/test-distribution.sh "$RUNNER_TEMP/distribution"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
