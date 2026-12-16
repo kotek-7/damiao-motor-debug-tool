@@ -14,12 +14,16 @@ pub enum ReadError {
     UnresolvedPreviousRead,
     UnresolvedPreviousWrite,
     UnresolvedFeedback,
+    DisableSentUnconfirmed,
 }
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport(e) => e.fmt(f),
+            Self::DisableSentUnconfirmed => {
+                f.write_str("disable submitted twice; motor state unconfirmed")
+            }
             Self::UnresolvedFeedback => f.write_str("previous feedback wait is unresolved"),
             Self::UnresolvedPreviousRead | Self::UnresolvedPreviousWrite => f.write_str(
                 "previous register operation is unresolved; identical replies cannot be correlated",
@@ -97,7 +101,7 @@ impl<C: Channel> Controller<C> {
         trace: impl FnMut(Traffic),
     ) -> Result<[u8; 4], ReadError> {
         let key = Key::Register(read.master.as_raw(), read.esc.as_raw(), read.rid, op);
-        self.transaction(key, read.command(op, payload), deadline, trace, |f| {
+        self.transaction(key, read.command(op, payload), deadline, None, trace, |f| {
             read.match_reply(f, op)
         })
     }
@@ -127,7 +131,12 @@ impl<C: Channel> Controller<C> {
         let command = request.frame(motor).ok_or(TransportError::Unsupported(
             "invalid velocity or command CAN ID",
         ))?;
-        self.transaction(Key::Feedback(motor), command, deadline, trace, |f| {
+        let key = Key::Feedback(motor);
+        let repeat = match request {
+            crate::FeedbackRequest::VelocityEnable(enabled) => Some(enabled),
+            _ => None,
+        };
+        self.transaction(key, command, deadline, repeat, trace, |f| {
             crate::Feedback::decode(f, motors)
                 .ok()
                 .filter(|v| v.motor == motor)
@@ -139,13 +148,17 @@ impl<C: Channel> Controller<C> {
         key: Key,
         frame: Frame,
         deadline: Instant,
+        enable_pair: Option<bool>,
         mut trace: impl FnMut(Traffic),
         decode: impl Fn(&Frame) -> Option<T>,
     ) -> Result<T, ReadError> {
         if self.disconnected {
             return Err(TransportError::Disconnected.into());
         }
-        if self.unresolved.contains(&key) {
+        let unresolved = self.unresolved.contains(&key);
+        // An explicit disable can still be submitted after a feedback timeout.
+        // This session can no longer associate any feedback with that command.
+        if unresolved && enable_pair != Some(false) {
             return Err(match key {
                 Key::Register(_, _, _, 0x33) => ReadError::UnresolvedPreviousRead,
                 Key::Register(..) => ReadError::UnresolvedPreviousWrite,
@@ -174,9 +187,27 @@ impl<C: Channel> Controller<C> {
             self.disconnected = matches!(error, TransportError::Disconnected);
             return Err(error.into());
         }
-        trace(Traffic::Submitted(frame));
+        trace(Traffic::Submitted(frame.clone()));
         // Any failure after send leaves the reply outstanding, even an I/O error.
         self.unresolved.insert(key);
+        if enable_pair.is_some() {
+            let delay = std::time::Duration::from_millis(10);
+            if Instant::now() + delay >= deadline {
+                return Err(TransportError::Timeout.into());
+            }
+            std::thread::sleep(delay);
+            if Instant::now() >= deadline {
+                return Err(TransportError::Timeout.into());
+            }
+            if let Err(e) = self.channel.send(&frame, deadline) {
+                self.disconnected = matches!(e, TransportError::Disconnected);
+                return Err(e.into());
+            }
+            trace(Traffic::Submitted(frame));
+            if unresolved {
+                return Err(ReadError::DisableSentUnconfirmed);
+            }
+        }
         loop {
             if Instant::now() >= deadline {
                 return Err(TransportError::Timeout.into());

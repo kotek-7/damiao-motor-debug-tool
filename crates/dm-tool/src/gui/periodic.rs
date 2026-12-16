@@ -54,20 +54,15 @@ pub fn enable<C: Channel>(
         return Err(reject("ambiguous feedback target"));
     }
     mode(bus, m, log)?;
-    for i in 0..2 {
-        if i == 1 {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let value = bus.observe_feedback(
-            m,
-            motors,
-            FeedbackRequest::VelocityEnable(enabled),
-            deadline(),
-            &mut *log,
-        )?;
-        if value.state != u8::from(enabled) {
-            return Err(reject("requested motor state was not observed"));
-        }
+    let value = bus.observe_feedback(
+        m,
+        motors,
+        FeedbackRequest::VelocityEnable(enabled),
+        deadline(),
+        log,
+    )?;
+    if value.state != u8::from(enabled) {
+        return Err(reject("requested motor state was not observed"));
     }
     Ok(())
 }
