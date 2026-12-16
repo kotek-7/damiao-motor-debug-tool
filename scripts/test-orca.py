@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import time
+from pathlib import Path
 
 import gi
 
@@ -74,6 +75,17 @@ def tab(name, activate=True):
     raise AssertionError(("no tab focus", name, [(r, n) for r, n, f, _ in tree() if f]))
 
 
+def wait_spoken(message):
+    log = Path(os.environ["DM_SPEECH_BASE"]) / "orca.log"
+    until = time.monotonic() + 8
+    with log.open(errors="replace") as stream:
+        while time.monotonic() < until:
+            if any("SPEECH OUTPUT:" in line and message in line for line in stream):
+                return
+            time.sleep(0.15)
+    raise AssertionError(f"Orca did not speak {message!r}")
+
+
 Atspi.init()
 app = subprocess.Popen([os.environ["DM_UI_BIN"], "gui"])
 try:
@@ -94,6 +106,8 @@ try:
     tab("Append row")
     tab("Send queue")
     wait("Queue completed")
+    tab("Queue completed", activate=False)
+    wait_spoken("Queue completed")
     tab("Stop and disconnect")
     wait("Disconnected by operator")
     tab("Separate simulated master IDs")
