@@ -13,9 +13,12 @@ use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
 use worker::{Command, Record, ResultEvent, Worker};
 
 pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon.png"))
+        .map_err(|e| e.to_string())?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("damiao-motor-debug-tool")
+            .with_icon(icon)
             .with_inner_size([720.0, 680.0]),
         // 窓の寸法は倍率の復元前に適用され、拡大時は起動のたびに縮む。
         persist_window: false,

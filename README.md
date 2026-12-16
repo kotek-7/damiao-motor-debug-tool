@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/icon.svg" width="96" alt="">
+<img src="crates/dm-tool/assets/icon.svg" width="96" alt="">
 
 # DAMIAO Motor Debug Tool
 

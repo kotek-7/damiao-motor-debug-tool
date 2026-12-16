@@ -1,4 +1,6 @@
 //! Offline inspection and virtual CAN diagnostics for DAMIAO motors.
+#[cfg(all(feature = "gui", target_os = "linux"))]
+mod desktop;
 #[cfg(feature = "gui")]
 mod gui;
 mod raw;
@@ -92,6 +94,13 @@ enum Command {
     Gui {
         /// CAN link to select at startup.
         interface: Option<String>,
+    },
+    #[cfg(all(feature = "gui", target_os = "linux"))]
+    /// Manage the application menu entry of the current user.
+    #[command(after_help = "Example: dm-tool desktop install")]
+    Desktop {
+        #[command(subcommand)]
+        action: desktop::Action,
     },
     #[cfg(target_os = "linux")]
     /// List CAN interfaces and their capabilities.
@@ -332,6 +341,8 @@ fn inspect(command: &Command) -> Result<(), String> {
         }
         #[cfg(feature = "gui")]
         Command::Gui { interface } => gui::launch(interface.clone()),
+        #[cfg(all(feature = "gui", target_os = "linux"))]
+        Command::Desktop { action } => desktop::run(action),
         #[cfg(target_os = "linux")]
         Command::Interfaces { details } => {
             for link in can::interfaces().map_err(|e| e.to_string())? {

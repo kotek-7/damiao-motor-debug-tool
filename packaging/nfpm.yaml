@@ -23,8 +23,14 @@ contents:
     dst: /usr/share/dm-tool/docs/vcan.md
   - src: docs/images/gui-waveforms.png
     dst: /usr/share/dm-tool/docs/images/gui-waveforms.png
+  - src: crates/dm-tool/assets/damiao-motor-debug-tool.desktop
+    dst: /usr/share/applications/damiao-motor-debug-tool.desktop
+  - src: crates/dm-tool/assets/icon.png
+    dst: /usr/share/icons/hicolor/256x256/apps/damiao-motor-debug-tool.png
+  - src: crates/dm-tool/assets/icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/damiao-motor-debug-tool.svg
 overrides:
   deb:
-    depends: [libc6 (>= 2.39), libgcc-s1, libegl1, libgl1, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, iproute2, xdg-utils]
+    depends: [libc6 (>= 2.39), libgcc-s1, libegl1, libgl1, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, iproute2, xdg-utils, hicolor-icon-theme]
   rpm:
-    depends: [glibc >= 2.39, libgcc, libglvnd-egl, libglvnd-glx, libwayland-client, libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, iproute, xdg-utils]
+    depends: [glibc >= 2.39, libgcc, libglvnd-egl, libglvnd-glx, libwayland-client, libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, iproute, xdg-utils, hicolor-icon-theme]
