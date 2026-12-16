@@ -45,7 +45,7 @@ pub fn frame(width: &str, id: &str, kind: &str, length: &str, hex: &str) -> Resu
     .map_err(|e| e.to_string())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "gui"))]
 pub fn queue(text: &str) -> Result<Vec<Frame>, String> {
     let mut frames = Vec::new();
     for (i, line) in text.lines().enumerate() {

@@ -14,6 +14,7 @@ use std::{
 
 pub(super) enum Command {
     Discover,
+    Queue(super::queue::Action),
     Stream(Schedule),
     StopStream,
     Enable(Motor, bool),
@@ -24,6 +25,7 @@ pub(super) enum Command {
 }
 pub(super) enum ResultEvent {
     Connected,
+    Queue(bool, bool, String),
     Streaming(bool, String),
     Found(Vec<Candidate>),
     Value(Motor, u8, [u8; 4]),
@@ -132,7 +134,7 @@ fn until(interval: Duration) -> Instant {
 }
 
 fn run<C: Channel>(
-    mut channel: C,
+    channel: C,
     commands: &Receiver<Command>,
     results: &mpsc::Sender<ResultEvent>,
     stop: &AtomicBool,
@@ -140,27 +142,80 @@ fn run<C: Channel>(
     mut log: impl FnMut(Traffic),
 ) -> Result<(), TransportError> {
     let _ = results.send(ResultEvent::Connected);
-    // The first operation on a fresh simulated channel is discovery. No old
-    // command or result queue survives disconnect/reconnect.
+    let mut channel = WhileConnected { channel, stop };
+    let mut raw_session = false;
+    let mut queue: Option<super::queue::Playback> = None;
     loop {
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
         match commands.try_recv() {
-            Ok(Command::Discover) => break,
+            Ok(Command::Discover) if !raw_session => break,
+            Ok(Command::Queue(action)) => {
+                use super::queue::{Action, Playback};
+                let event = match action {
+                    Action::Start(frames, n, interval, last_row) if queue.is_none() => {
+                        match Playback::start(&channel, frames, n, interval, last_row) {
+                            Ok(q) => {
+                                raw_session = true;
+                                queue = Some(q);
+                                ResultEvent::Queue(true, false, "Queue active".into())
+                            }
+                            Err(e) => ResultEvent::Queue(false, false, format!("Failed: {e}")),
+                        }
+                    }
+                    Action::Pause | Action::Resume if queue.is_some() => {
+                        let paused = matches!(action, Action::Pause);
+                        queue.as_mut().unwrap().pause(paused);
+                        ResultEvent::Queue(
+                            true,
+                            paused,
+                            if paused {
+                                "Queue paused"
+                            } else {
+                                "Queue active"
+                            }
+                            .into(),
+                        )
+                    }
+                    Action::Stop => {
+                        queue = None;
+                        ResultEvent::Queue(false, false, "Queue stopped".into())
+                    }
+                    _ => ResultEvent::Failed("queue action unavailable".into()),
+                };
+                let _ = results.send(event);
+            }
             Ok(_) => {
-                let _ = results.send(ResultEvent::Failed("discover motors first".into()));
+                let msg = if raw_session {
+                    "reconnect to discover motors after raw transmission"
+                } else {
+                    "discover motors first"
+                };
+                let _ = results.send(ResultEvent::Failed(msg.into()));
             }
             Err(TryRecvError::Disconnected) => return Ok(()),
             Err(TryRecvError::Empty) => {}
         }
-        match channel.receive(until(TICK)) {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if let Some(q) = &mut queue
+            && q.tick(&mut channel, &mut log)?
+        {
+            queue = None;
+            let _ = results.send(ResultEvent::Queue(false, false, "Queue completed".into()));
+        }
+        match channel.receive(
+            queue
+                .as_ref()
+                .map_or(until(TICK), |q| q.deadline(until(TICK))),
+        ) {
             Ok(frame) => log(Traffic::Received(frame)),
             Err(TransportError::Timeout) => {}
             Err(e) => return Err(e),
         }
     }
-    let mut channel = WhileConnected { channel, stop };
     let scan = Discovery::scan(&mut channel, true, &mut log)?;
     if stop.load(Ordering::Acquire) {
         return Ok(());
@@ -284,6 +339,9 @@ fn run<C: Channel>(
                 };
                 let _ = results.send(event);
             }
+            Ok(Command::Queue(_)) => {
+                let _ = results.send(ResultEvent::Failed("reconnect to use the raw queue".into()));
+            }
             Ok(Command::Discover) => {
                 let _ = results.send(ResultEvent::Failed("reconnect to start a new scan".into()));
             }
@@ -330,6 +388,10 @@ impl<C: Channel> WhileConnected<'_, C> {
     }
 }
 impl<C: Channel> Channel for WhileConnected<'_, C> {
+    fn validate_transmit(&self, f: &Frame) -> Result<(), TransportError> {
+        self.check()?;
+        self.channel.validate_transmit(f)
+    }
     fn try_receive(&mut self) -> Result<Option<Reception>, TransportError> {
         self.check()?;
         self.channel.try_receive()
@@ -570,4 +632,51 @@ fn vcan_batch_and_periodic_velocity() {
     );
     worker.commands.send(Command::Enable(motor, false)).unwrap();
     assert!(matches!(next(),ResultEvent::Streaming(false,s) if s.contains("disabled feedback")));
+}
+
+#[cfg(test)]
+#[test]
+fn raw_queue_pause_resume_stop_and_reconnect() {
+    use super::queue::Action;
+    let w = Worker::start(None);
+    let next = || w.results.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(next(), ResultEvent::Connected));
+    let frames = crate::raw::queue("std 42 classic 1 11\nstd 42 classic 1 22").unwrap();
+    let last = Arc::new(AtomicUsize::new(0));
+    w.commands
+        .send(Command::Queue(Action::Start(
+            frames,
+            2,
+            Duration::from_millis(200),
+            last.clone(),
+        )))
+        .unwrap();
+    assert!(matches!(next(), ResultEvent::Queue(true, false, _)));
+    let first = w.records.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(matches!(first.traffic, Traffic::Submitted(f) if f.data()==[17]));
+    w.commands.send(Command::Queue(Action::Pause)).unwrap();
+    assert!(matches!(next(), ResultEvent::Queue(true, true, _)));
+    std::thread::sleep(Duration::from_millis(220));
+    assert_eq!(last.load(Ordering::Relaxed), 1);
+    assert!(
+        !w.records
+            .try_iter()
+            .any(|r| matches!(r.traffic, Traffic::Submitted(_)))
+    );
+    w.commands.send(Command::Queue(Action::Resume)).unwrap();
+    assert!(matches!(next(), ResultEvent::Queue(true, false, _)));
+    assert!(
+        matches!(w.records.recv_timeout(Duration::from_secs(1)).unwrap().traffic, Traffic::Submitted(f) if f.data()==[34])
+    );
+    w.commands.send(Command::Queue(Action::Stop)).unwrap();
+    assert!(matches!(next(), ResultEvent::Queue(false, false, _)));
+    w.commands.send(Command::Discover).unwrap();
+    assert!(matches!(next(), ResultEvent::Failed(_)));
+    drop(w);
+    let w = Worker::start(None);
+    assert!(matches!(
+        w.results.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ResultEvent::Connected
+    ));
+    assert!(w.records.recv_timeout(Duration::from_millis(230)).is_err());
 }

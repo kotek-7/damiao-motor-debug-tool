@@ -29,6 +29,11 @@ pub struct Reception {
 
 /// One owner per channel. Both operations use an absolute monotonic deadline.
 pub trait Channel {
+    /// A transport may restrict formats beyond those enforced by Frame.
+    fn validate_transmit(&self, _frame: &Frame) -> Result<(), TransportError> {
+        Ok(())
+    }
+
     fn send(&mut self, frame: &Frame, deadline: Instant) -> Result<(), TransportError>;
     /// Pop one queued frame without blocking. None means the queue is empty.
     fn try_receive(&mut self) -> Result<Option<Reception>, TransportError>;

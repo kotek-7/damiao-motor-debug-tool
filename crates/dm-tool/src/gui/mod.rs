@@ -2,6 +2,7 @@ mod analyzer;
 mod appearance;
 mod batch;
 mod periodic;
+mod queue;
 mod waveform;
 mod worker;
 
@@ -38,6 +39,10 @@ struct App {
     waveform: waveform::Waveform,
     streaming: bool,
     distinct: bool,
+    queue: queue::Editor,
+    queue_active: bool,
+    queue_paused: bool,
+    raw_session: bool,
     batch_active: bool,
     scanned: bool,
     candidates: Vec<Candidate>,
@@ -61,6 +66,10 @@ impl App {
             waveform: Default::default(),
             streaming: false,
             distinct: false,
+            queue: Default::default(),
+            queue_active: false,
+            queue_paused: false,
+            raw_session: false,
             batch_active: false,
             scanned: false,
             candidates: vec![],
@@ -90,6 +99,8 @@ impl App {
             self.dropped = worker.dropped.load(Ordering::Relaxed);
         }
         self.connected = false;
+        self.queue_active = false;
+        self.queue_paused = false;
         self.busy = false;
         self.status = message;
         self.value = None;
@@ -114,6 +125,12 @@ impl App {
             match result {
                 ResultEvent::Streaming(active, status) => {
                     self.streaming = active;
+                    self.status = status;
+                }
+                ResultEvent::Queue(active, paused, status) => {
+                    self.queue_active = active;
+                    self.raw_session |= active;
+                    self.queue_paused = paused;
                     self.status = status;
                 }
                 ResultEvent::Connected => {
@@ -220,7 +237,7 @@ impl eframe::App for App {
                     }
                     if ui
                         .add_enabled(
-                            self.connected && !self.scanned && !self.busy,
+                            self.connected && !self.scanned && !self.busy && !self.raw_session,
                             egui::Button::new("Discover"),
                         )
                         .clicked()
@@ -240,7 +257,16 @@ impl eframe::App for App {
                 appearance::status(ui, &self.status);
                 ScrollArea::vertical().id_salt("content").show(ui, |ui| {
                     if self.connected && !self.scanned && !self.busy {
-                        ui.label("Discover motors to select a target.");
+                        if self.raw_session {
+                            ui.label("Reconnect before discovering motors after raw transmission.");
+                        } else {
+                            ui.label("Discover motors to select a target.");
+                        }
+                        if let Some(action) =
+                            self.queue.show(ui, self.queue_active, self.queue_paused)
+                        {
+                            self.submit(Command::Queue(action), "Updating queue");
+                        }
                     }
                     if self.scanned && self.connected {
                         ui.separator();

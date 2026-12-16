@@ -137,11 +137,6 @@ impl Connection {
         Ok(Self { bus, interface })
     }
 
-    /// Check the same encoding and link capabilities used by send, without I/O.
-    pub fn validate_transmit(&self, frame: &Frame) -> Result<(), TransportError> {
-        encode(frame, &self.interface).map(|_| ())
-    }
-
     pub fn interface(&self) -> &Interface {
         &self.interface
     }
@@ -239,6 +234,11 @@ fn decode(raw: CanAnyFrame) -> io::Result<Frame> {
 }
 
 impl Channel for Connection {
+    /// Check the same encoding and link capabilities used by send, without I/O.
+    fn validate_transmit(&self, frame: &Frame) -> Result<(), TransportError> {
+        encode(frame, &self.interface).map(|_| ())
+    }
+
     fn send(&mut self, frame: &Frame, deadline: Instant) -> Result<(), TransportError> {
         let wire = encode(frame, &self.interface)?;
         wait_io(self.fd(), PollFlags::POLLOUT, deadline, || {
