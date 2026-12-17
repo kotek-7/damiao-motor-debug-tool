@@ -83,6 +83,37 @@ impl Frame {
         }
         &self.data[..DLC_LENGTHS[self.dlc as usize]]
     }
+
+    pub fn with_id(mut self, id: Id) -> Self {
+        self.id = id;
+        self
+    }
+    /// Replace the first bytes. The length stays, so excess bytes are dropped.
+    pub fn with_prefix(mut self, prefix: &[u8]) -> Self {
+        let n = prefix.len().min(self.data().len());
+        self.data[..n].copy_from_slice(&prefix[..n]);
+        self
+    }
+
+    /// Bits sent at the nominal and at the data bit rate, including the
+    /// interframe space. Data-dependent stuff bits are not counted.
+    pub fn bits(&self) -> (u32, u32) {
+        let extended = matches!(self.id, Id::Extended(_));
+        let payload = self.data().len() as u32 * 8;
+        match self.format {
+            Format::Classic | Format::Remote => (if extended { 67 } else { 47 } + payload, 0),
+            Format::Fd { brs, .. } => {
+                let nominal = if extended { 49 } else { 30 };
+                // ESI, DLC, stuff count, CRC and its fixed stuff bits.
+                let data = 1 + 4 + payload + 4 + if payload <= 128 { 17 + 6 } else { 21 + 7 };
+                if brs {
+                    (nominal, data)
+                } else {
+                    (nominal + data, 0)
+                }
+            }
+        }
+    }
 }
 
 mod transport;

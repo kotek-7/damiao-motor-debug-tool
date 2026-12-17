@@ -51,3 +51,27 @@ fn fd_accepts_only_encodable_wire_lengths_and_preserves_flags() {
         }
     }
 }
+
+#[test]
+fn bit_counts_follow_the_frame_layout() {
+    let std = StandardId::ZERO;
+    let ext = ExtendedId::ZERO;
+    let bits = |f: Result<Frame, _>| f.unwrap().bits();
+    assert_eq!(bits(Frame::classic(std, &[0; 8])), (111, 0));
+    assert_eq!(bits(Frame::classic(ext, &[0; 8])), (131, 0));
+    assert_eq!(bits(Frame::remote(std, 8)), (47, 0));
+    assert_eq!(bits(Frame::fd(std, &[0; 8], true, false)), (30, 96));
+    assert_eq!(bits(Frame::fd(std, &[0; 8], false, false)), (126, 0));
+    assert_eq!(bits(Frame::fd(std, &[0; 64], true, false)), (30, 549));
+}
+
+#[test]
+fn derived_frames_keep_length_and_format() {
+    let frame = Frame::classic(StandardId::ZERO, &[1, 2, 3]).unwrap();
+    let id = Id::Standard(StandardId::MAX);
+    let changed = frame.clone().with_id(id).with_prefix(&[9]);
+    assert_eq!((changed.id(), changed.data()), (id, &[9, 2, 3][..]));
+    assert_eq!(frame.with_prefix(&[7; 8]).data(), [7; 3]);
+    let remote = Frame::remote(StandardId::ZERO, 8).unwrap();
+    assert!(remote.with_prefix(&[1]).data().is_empty());
+}
