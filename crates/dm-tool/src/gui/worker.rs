@@ -308,15 +308,13 @@ impl<C: Channel, L: FnMut(Traffic)> Session<'_, C, L> {
     }
     fn control_queue(&mut self, action: QueueAction) {
         let event = match action {
-            QueueAction::Start(frames, n, interval, last_row) => {
-                match Playback::start(&self.channel, frames, n, interval, last_row) {
-                    Ok(q) => {
-                        self.queue = Some(q);
-                        ResultEvent::Queue(true, false, "Queue active".into())
-                    }
-                    Err(e) => ResultEvent::Queue(false, false, format!("Failed: {e}")),
+            QueueAction::Start(plan) => match Playback::start(&self.channel, plan) {
+                Ok(q) => {
+                    self.queue = Some(q);
+                    ResultEvent::Queue(true, false, "Queue active".into())
                 }
-            }
+                Err(e) => ResultEvent::Queue(false, false, format!("Failed: {e}")),
+            },
             QueueAction::Pause | QueueAction::Resume => {
                 let paused = matches!(action, QueueAction::Pause);
                 let Some(queue) = &mut self.queue else {

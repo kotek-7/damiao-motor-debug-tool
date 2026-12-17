@@ -1,4 +1,8 @@
-use super::{appearance, save_new, worker::Command};
+use super::{
+    appearance::{self, icon},
+    save_new,
+    worker::Command,
+};
 use dm_motor::{BatchRow, Limits, Mode, Motor, REGISTERS, Register, RegisterWrite, RowResult};
 use eframe::egui;
 use std::{
@@ -6,13 +10,32 @@ use std::{
     path::Path,
 };
 
+const PARAM_VERSION: &str = "ParamVer";
+/// The version DMTool writes for the legacy protocol.
+const LEGACY_VERSION: &str = "37";
+/// MST_ID, ESC_ID and can_br.
+const IDENTITY: [u8; 3] = [7, 8, 35];
+
+/// DMTool names some registers differently in its preset files.
+fn preset_name(register: &Register) -> &'static str {
+    match register.rid {
+        10 => "cmode",
+        16 => "POLE",
+        33 => "IQ_cl",
+        34 => "VL_cl",
+        _ => register.name,
+    }
+}
+
 /// The registers of one motor as last reported by itself.
 #[derive(Default)]
 pub(super) struct Panel {
     values: HashMap<u8, [u8; 4]>,
     failures: BTreeMap<u8, String>,
     edits: HashMap<u8, String>,
+    refused_modes: Vec<Mode>,
     jump_requested: bool,
+    include_identity: bool,
     path: String,
     preset_result: String,
 }
@@ -26,6 +49,7 @@ impl Panel {
     pub fn finish(&mut self, motor: Motor, rows: Vec<BatchRow>) -> String {
         let (mut complete, mut failed, mut skipped) = (0, 0, 0);
         for BatchRow { rid, result } in rows {
+            let register = Register::find(rid).expect("rows come from the register table");
             let reason = match result {
                 RowResult::Read(raw) => {
                     self.values.insert(rid, raw);
@@ -38,6 +62,22 @@ impl Panel {
                 }
                 RowResult::InvalidFloat(raw) => {
                     Some(format!("Not a number · {}", hex::encode_upper(raw)))
+                }
+                RowResult::Refused {
+                    requested,
+                    answered,
+                } => {
+                    if rid == 10
+                        && let Some(mode) = Mode::from_register(u32::from_le_bytes(requested))
+                        && !self.refuses(mode)
+                    {
+                        self.refused_modes.push(mode);
+                    }
+                    Some(format!(
+                        "Failed: motor answered {}, not {}",
+                        register.text(answered),
+                        register.text(requested)
+                    ))
                 }
                 RowResult::Failed(reason) => Some(format!("Failed: {reason}")),
                 RowResult::Skipped => {
@@ -70,6 +110,10 @@ impl Panel {
     pub fn mode(&self) -> Option<Mode> {
         Mode::from_register(u32::from_le_bytes(*self.values.get(&10)?))
     }
+    /// The motor kept another mode when this one was requested.
+    pub fn refuses(&self, mode: Mode) -> bool {
+        self.refused_modes.contains(&mode)
+    }
     pub fn limits(&self) -> Option<Limits> {
         let full_scale = |rid| self.float(rid).filter(|v| v.is_finite() && *v > 0.);
         Some(Limits::new(
@@ -98,24 +142,16 @@ impl Panel {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(enabled, egui::Button::new("Read 39 registers"))
-                .clicked()
-            {
+            let read = "Read 39 registers";
+            if appearance::button(ui, enabled, icon::DOWNLOAD_SIMPLE, read).clicked() {
                 command = Some(Command::Read(motor));
             }
             let changes = format!("Write and verify {} changes", writes.len());
-            if ui
-                .add_enabled(
-                    enabled && !writes.is_empty() && !invalid,
-                    egui::Button::new(changes),
-                )
-                .clicked()
-            {
+            let ready = enabled && !writes.is_empty() && !invalid;
+            if appearance::button(ui, ready, icon::UPLOAD_SIMPLE, &changes).clicked() {
                 command = Some(Command::Write(motor, writes));
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("Save to motor"))
+            if appearance::button(ui, enabled, icon::FLOPPY_DISK, "Save to motor")
                 .on_hover_text("Keep all parameters after a power cycle. Disable the motor first.")
                 .clicked()
             {
@@ -140,32 +176,43 @@ impl Panel {
     }
 
     fn table(&mut self, ui: &mut egui::Ui, enabled: bool) {
-        egui::Grid::new("registers")
+        let columns = ((ui.available_width() / 360.) as usize).clamp(1, 3);
+        let rows = REGISTERS.len().div_ceil(columns);
+        ui.columns(columns, |columns| {
+            for (ui, registers) in columns.iter_mut().zip(REGISTERS.chunks(rows)) {
+                self.rows(ui, registers, enabled);
+            }
+        });
+    }
+
+    fn rows(&mut self, ui: &mut egui::Ui, registers: &[Register], enabled: bool) {
+        egui::Grid::new(("registers", registers[0].rid))
             .num_columns(4)
             .striped(true)
+            .min_row_height(26.)
             .show(ui, |ui| {
                 for heading in ["RID", "Register", "Current", "New value"] {
                     ui.strong(heading);
                 }
                 ui.end_row();
-                for register in &REGISTERS {
+                for register in registers {
                     ui.monospace(format!("{:02X}", register.rid));
                     ui.label(register.name);
                     let current = self.values.get(&register.rid);
                     ui.label(current.map_or_else(|| "–".into(), |raw| register.text(*raw)));
                     if register.writable {
                         let text = self.edits.entry(register.rid).or_default();
-                        ui.horizontal(|ui| {
-                            let edit = ui.add_enabled(
-                                enabled,
-                                egui::TextEdit::singleline(text).desired_width(96.),
-                            );
-                            ui.ctx().accesskit_node_builder(edit.id, |node| {
-                                node.set_label(format!("New {}", register.name));
-                            });
-                            if !text.trim().is_empty()
-                                && let Err(e) = RegisterWrite::parse(register.rid, text)
-                            {
+                        let error = (!text.trim().is_empty())
+                            .then(|| RegisterWrite::parse(register.rid, text).err())
+                            .flatten();
+                        ui.vertical(|ui| {
+                            let mut edit = egui::TextEdit::singleline(text).desired_width(80.);
+                            if error.is_some() {
+                                edit = edit.text_color(appearance::ERROR);
+                            }
+                            let edit = ui.add_enabled(enabled, edit);
+                            appearance::name(&edit, &format!("New {}", register.name));
+                            if let Some(e) = error {
                                 ui.colored_label(appearance::ERROR, e.to_string());
                             }
                         });
@@ -182,28 +229,22 @@ impl Panel {
                 .labelled_by(label.id);
             ui.horizontal_wrapped(|ui| {
                 let named = !self.path.trim().is_empty();
-                if ui
-                    .add_enabled(
-                        named && !self.values.is_empty(),
-                        egui::Button::new("Save preset"),
-                    )
-                    .clicked()
-                {
+                let known = named && !self.values.is_empty();
+                if appearance::button(ui, known, icon::EXPORT, "Save preset").clicked() {
                     self.preset_result = match self.export(Path::new(self.path.trim())) {
                         Ok(n) => format!("Saved {n} registers"),
                         Err(e) => format!("Save failed: {e}"),
                     };
                 }
-                if ui
-                    .add_enabled(named, egui::Button::new("Load preset into new values"))
-                    .clicked()
-                {
+                let load = "Load preset into new values";
+                if appearance::button(ui, named, icon::FOLDER_OPEN, load).clicked() {
                     self.preset_result = match self.import(Path::new(&self.path.trim().to_owned()))
                     {
                         Ok(n) => format!("Loaded {n} values. Write them to apply."),
                         Err(e) => format!("Load failed: {e}"),
                     };
                 }
+                ui.checkbox(&mut self.include_identity, "Load CAN IDs and bit rate");
             });
             if !self.preset_result.is_empty() {
                 ui.label(&self.preset_result);
@@ -211,35 +252,40 @@ impl Panel {
         });
     }
 
-    /// IDs and the bit rate belong to one motor on one bus, not to a preset.
     fn export(&self, path: &Path) -> std::io::Result<usize> {
+        use std::io::Write;
         let rows: Vec<_> = REGISTERS
             .iter()
-            .filter(|r| r.writable && !matches!(r.rid, 7 | 8 | 35))
             .filter_map(|r| Some((r, self.values.get(&r.rid)?)))
             .collect();
         save_new(path, |out| {
-            let mut file = csv::Writer::from_writer(out);
-            file.write_record(["rid", "name", "value"])?;
+            writeln!(out, "{PARAM_VERSION}: {LEGACY_VERSION}")?;
             for (register, raw) in &rows {
-                file.serialize((register.rid, register.name, register.text(**raw)))?;
+                writeln!(out, "{}: {}", preset_name(register), register.number(**raw))?;
             }
-            file.flush()
+            Ok(())
         })?;
         Ok(rows.len())
     }
 
-    /// All rows must be valid before any of them replaces an edit.
+    /// Values out of range are loaded too and marked in the table.
     fn import(&mut self, path: &Path) -> Result<usize, String> {
-        let mut file = csv::Reader::from_path(path).map_err(|e| e.to_string())?;
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let mut loaded = vec![];
-        for row in file.deserialize::<(u8, String, String)>() {
-            let (rid, name, value) = row.map_err(|e| e.to_string())?;
-            if value.trim().is_empty() {
-                continue;
+        for (name, value) in text.lines().filter_map(|line| line.split_once(':')) {
+            let (name, value) = (name.trim(), value.trim());
+            if name == PARAM_VERSION && value != LEGACY_VERSION {
+                return Err(format!("parameter version {value} is not supported"));
             }
-            RegisterWrite::parse(rid, &value).map_err(|e| format!("{name}: {e}"))?;
-            loaded.push((rid, value));
+            let register = REGISTERS.iter().find(|r| preset_name(r) == name);
+            if let Some(register) = register.filter(|r| r.writable && !value.is_empty())
+                && (self.include_identity || !IDENTITY.contains(&register.rid))
+            {
+                loaded.push((register.rid, value.to_owned()));
+            }
+        }
+        if loaded.is_empty() {
+            return Err("no parameters in this file".into());
         }
         let n = loaded.len();
         self.edits.extend(loaded);
@@ -296,28 +342,59 @@ mod tests {
         assert_eq!(p.limits(), Some(Limits::new(12.5, 200., 10., 500., 5.)));
     }
     #[test]
-    fn preset_round_trip_excludes_bus_identity_and_rejects_bad_files_whole() {
+    fn presets_use_the_text_format_of_dmtool() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("preset.csv");
+        let path = dir.path().join("preset.txt");
         let mut p = Panel::default();
         p.finish(
             motor(),
             vec![
-                read(8, 1u32.to_le_bytes()),
-                read(20, 19.2f32.to_le_bytes()),
-                read(24, 1000f32.to_le_bytes()),
                 read(5, (-2f32).to_le_bytes()),
+                read(8, 1u32.to_le_bytes()),
+                read(10, 1u32.to_le_bytes()),
+                read(14, *b"6620"),
+                read(16, 14u32.to_le_bytes()),
+                read(33, 2500f32.to_le_bytes()),
             ],
         );
-        assert_eq!(p.export(&path).unwrap(), 2);
+        assert_eq!(p.export(&path).unwrap(), 6);
         assert!(p.export(&path).is_err(), "an existing file was replaced");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "ParamVer: 37\nDEC: -2\nESC_ID: 1\ncmode: 1\nsw_ver: 808597046\nPOLE: 14\nIQ_cl: 2500\n"
+        );
         let mut other = Panel::default();
-        assert_eq!(other.import(&path), Ok(2));
-        assert_eq!(other.edits[&5], "-2");
-        assert_eq!(other.edits[&24], "1000");
-        std::fs::write(&path, "rid,name,value\n25,KP_ASR,2\n24,I_BW,1\n").unwrap();
-        let mut bad = Panel::default();
-        assert!(bad.import(&path).is_err());
-        assert!(bad.edits.is_empty());
+        assert_eq!(other.import(&path), Ok(3));
+        assert_eq!(other.edits[&33], "2500");
+        assert!(!other.edits.contains_key(&8));
+        other.include_identity = true;
+        assert_eq!(other.import(&path), Ok(4));
+        assert_eq!(other.edits[&8], "1");
+    }
+    #[test]
+    fn presets_without_a_version_load_and_other_versions_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preset.txt");
+        std::fs::write(&path, "UV_Value: 15\r\nKT_Value:\r\nOC_Value: 0.8\r\n").unwrap();
+        let mut p = Panel::default();
+        assert_eq!(p.import(&path), Ok(2));
+        assert_eq!((&*p.edits[&0], &*p.edits[&3]), ("15", "0.8"));
+        std::fs::write(&path, "ParamVer: 48\nUV_Value: 20\n").unwrap();
+        assert!(p.import(&path).is_err());
+        assert_eq!(p.edits[&0], "15");
+    }
+    #[test]
+    fn a_refused_mode_is_remembered() {
+        let mut p = Panel::default();
+        let refused = BatchRow {
+            rid: 10,
+            result: RowResult::Refused {
+                requested: 5u32.to_le_bytes(),
+                answered: 4u32.to_le_bytes(),
+            },
+        };
+        p.finish(motor(), vec![refused]);
+        assert!(p.refuses(Mode::Csp) && !p.refuses(Mode::Pvt));
+        assert_eq!(p.failures[&10], "Failed: motor answered 4, not 5");
     }
 }

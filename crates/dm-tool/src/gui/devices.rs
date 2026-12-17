@@ -1,4 +1,7 @@
-use super::Device;
+use super::{
+    Device,
+    appearance::{self, icon},
+};
 use crate::device_manager::{self, Action, SLCAN_RATES};
 use eframe::egui;
 use std::{
@@ -101,7 +104,9 @@ impl Manager {
             ui.heading("CAN links");
             ui.label("Links are shared with every program on this computer.");
             for device in devices {
-                ui.push_id(&device.name, |ui| self.link(ui, device, &mut action));
+                ui.push_id(&device.name, |ui| {
+                    appearance::group(ui, |ui| self.link(ui, device, &mut action));
+                });
             }
             ui.separator();
             ui.heading("Attach SLCAN adapter");
@@ -121,7 +126,7 @@ impl Manager {
                     name_edit(ui, "SLCAN link name", &mut self.slcan);
                     rate_box(ui, "Bit rate", "slcan", &mut self.slcan_rate, &SLCAN_RATES);
                     let named = !self.slcan.trim().is_empty();
-                    if ui.add_enabled(named, egui::Button::new("Attach")).clicked() {
+                    if appearance::button(ui, named, icon::PLUGS_CONNECTED, "Attach").clicked() {
                         action = Some(Action::AttachSlcan {
                             port: self.port.clone(),
                             name: self.slcan.trim().into(),
@@ -136,7 +141,7 @@ impl Manager {
                 name_edit(ui, "Virtual link name", &mut self.vcan);
                 let name = self.vcan.trim();
                 let free = !name.is_empty() && devices.iter().all(|d| d.name != name);
-                if ui.add_enabled(free, egui::Button::new("Create")).clicked() {
+                if appearance::button(ui, free, icon::PLUS, "Create").clicked() {
                     action = Some(Action::AddVcan { name: name.into() });
                 }
             });
@@ -148,7 +153,12 @@ impl Manager {
         let name = || device.name.clone();
         ui.horizontal_wrapped(|ui| {
             ui.strong(&device.name);
-            ui.label(if device.up { "Running" } else { "Stopped" });
+            let (icon, state) = if device.up {
+                (icon::CHECK_CIRCLE, "Running")
+            } else {
+                (icon::CIRCLE_DASHED, "Stopped")
+            };
+            ui.label(format!("{icon} {state}"));
             if device.virtual_can {
                 ui.label("virtual");
             } else {
@@ -161,25 +171,29 @@ impl Manager {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let mut button = |ui: &mut egui::Ui, text: &str, request: Action| {
-                let button = ui.button(text);
-                ui.ctx().accesskit_node_builder(button.id, |node| {
-                    node.set_label(format!("{text} {}", device.name));
-                });
+            let mut button = |ui: &mut egui::Ui, icon: &str, text: &str, request: Action| {
+                let button = appearance::button(ui, true, icon, text);
+                appearance::name(&button, &format!("{text} {}", device.name));
                 if button.clicked() {
                     *action = Some(request);
                 }
             };
             if device.up {
-                button(ui, "Stop", Action::Down { name: name() });
+                button(ui, icon::STOP, "Stop", Action::Down { name: name() });
             }
             if device.attached_slcan {
-                button(ui, "Detach", Action::DetachSlcan { name: name() });
+                button(
+                    ui,
+                    icon::PLUG,
+                    "Detach",
+                    Action::DetachSlcan { name: name() },
+                );
             } else if device.virtual_can {
                 if !device.up {
                     let (bitrate, data_bitrate) = (None, None);
                     button(
                         ui,
+                        icon::PLAY,
                         "Start",
                         Action::Up {
                             name: name(),
@@ -188,7 +202,12 @@ impl Manager {
                         },
                     );
                 }
-                button(ui, "Delete", Action::DeleteVcan { name: name() });
+                button(
+                    ui,
+                    icon::TRASH,
+                    "Delete",
+                    Action::DeleteVcan { name: name() },
+                );
             } else {
                 let rates = self.rates.entry(name()).or_insert(Rates {
                     nominal: device.bitrate.unwrap_or(1_000_000),
@@ -197,6 +216,11 @@ impl Manager {
                 let text = if device.up { "Restart at" } else { "Start at" };
                 button(
                     ui,
+                    if device.up {
+                        icon::ARROWS_CLOCKWISE
+                    } else {
+                        icon::PLAY
+                    },
                     text,
                     Action::Up {
                         name: name(),

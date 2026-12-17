@@ -104,11 +104,13 @@ try:
     wait("Connected")
     tab("Raw CAN queue")
     tab("Append row")
+    tab("Increase ID each pass")
+    tab("Write pass number into data")
     tab("Send queue")
     wait("Queue completed")
     tab("Queue completed", activate=False)
     wait_spoken("Queue completed")
-    tab("Disconnect channel")
+    tab("Disconnect")
     wait("Disconnected by operator", prefix=True)
     tab("Two motors, separate master IDs")
     tab("Connect")
@@ -142,7 +144,8 @@ try:
     tab("Drive and waveforms")
     tab("Enable")
     wait("Enabled")
-    tab("Velocity (rad/s)", False)
+    tab("rpm")
+    tab("Velocity (rpm)", False)
     for _ in range(4):
         key("Right")
     tab("Start periodic transmission")
@@ -165,7 +168,7 @@ try:
     wait("No feedback received")
     tab("ESC 011 · Master 003")
     assert sample_frame() == latest
-    tab("Disconnect channel")
+    tab("Disconnect")
     wait("Disconnected by operator", prefix=True)
     time.sleep(1.4)
     print(

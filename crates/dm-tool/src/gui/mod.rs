@@ -4,10 +4,12 @@ mod appearance;
 mod devices;
 mod drive;
 mod queue;
+mod rate;
 mod registers;
 mod waveform;
 mod worker;
 
+use appearance::icon;
 use can::{Id, Origin};
 use dm_motor::{Action, Candidate, Motor, Traffic, state_text};
 use eframe::egui::{self, ScrollArea};
@@ -39,6 +41,7 @@ pub(super) fn launch(interface: Option<String>) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
+            appearance::add_icons(&cc.egui_ctx);
             cc.egui_ctx.global_style_mut(appearance::configure);
             let mut app = App::new(Source::from_arg(interface));
             app.refresh_devices();
@@ -52,6 +55,7 @@ pub(super) fn launch(interface: Option<String>) -> Result<(), String> {
                 .validated();
             app.zoom = saved.zoom;
             app.waveform.visible = saved.visible_samples;
+            app.waveform.rpm = saved.rpm;
             cc.egui_ctx.set_zoom_factor(app.zoom);
             Ok(Box::new(app))
         }),
@@ -64,12 +68,14 @@ pub(super) fn launch(interface: Option<String>) -> Result<(), String> {
 struct Preferences {
     zoom: f32,
     visible_samples: usize,
+    rpm: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             zoom: 1.,
             visible_samples: 100,
+            rpm: false,
         }
     }
 }
@@ -87,6 +93,7 @@ impl Preferences {
             } else {
                 default.visible_samples
             },
+            rpm: self.rpm,
         }
     }
 }
@@ -167,6 +174,9 @@ struct App {
     archive_view: Option<usize>,
     history: analyzer::Analyzer,
     dropped: usize,
+    meter: rate::Meter,
+    /// Nominal and data bit rate of the connected link.
+    bitrates: (Option<u32>, Option<u32>),
 }
 
 impl App {
@@ -202,6 +212,8 @@ impl App {
             archive_view: None,
             history: Default::default(),
             dropped: 0,
+            meter: Default::default(),
+            bitrates: (None, None),
         }
     }
     fn source_index(&self) -> Option<u32> {
@@ -258,7 +270,7 @@ impl App {
         if !self.source.ready() {
             return;
         }
-        let display = (self.zoom, self.waveform.visible);
+        let display = (self.zoom, self.waveform.visible, self.waveform.rpm);
         let profile = self.profile;
         let devices = std::mem::take(&mut self.devices);
         #[cfg(target_os = "linux")]
@@ -278,7 +290,7 @@ impl App {
         {
             self.manager = manager;
         }
-        (self.zoom, self.waveform.visible) = display;
+        (self.zoom, self.waveform.visible, self.waveform.rpm) = display;
         self.profile = profile;
         self.captured_channel = self.source.channel().to_owned();
         let link = match &self.source {
@@ -288,6 +300,11 @@ impl App {
             },
             Source::Simulation => Link::Simulator(self.profile),
         };
+        let device = self
+            .devices
+            .iter()
+            .find(|d| d.name == self.source.channel());
+        self.bitrates = device.map_or((None, None), |d| (d.bitrate, d.data_bitrate));
         self.worker = Some(Worker::open(link));
         self.status = "Connecting".into();
     }
@@ -331,6 +348,7 @@ impl App {
         let motors: Vec<_> = self.candidates.iter().map(|c| c.motor).collect();
         for record in worker.records.try_iter().take(512) {
             self.waveform.observe(&record, &motors);
+            self.meter.observe(&record);
             self.history.push(record);
         }
         let mut closed = None;
@@ -494,126 +512,166 @@ enum Page {
 
 impl App {
     fn connection_controls(&mut self, ui: &mut egui::Ui) {
-        if self.worker.is_none() {
-            ui.heading("CAN devices");
-            if self.devices.iter().all(|d| !d.up) {
-                ui.label("No active CAN interface");
-            }
-            for d in &self.devices {
-                ui.add_enabled_ui(d.up, |ui| {
-                    let source = Source::Interface(d.name.clone());
-                    ui.radio_value(&mut self.source, source, &d.label);
-                });
-            }
-            ui.radio_value(&mut self.source, Source::Simulation, "Simulator");
-            if ui.button("Refresh devices").clicked() {
-                self.refresh_devices();
-            }
-            if self.source == Source::Simulation {
-                ui.horizontal_wrapped(|ui| {
-                    for (profile, label) in [
-                        (Profile::Dm3520, "One DM3520"),
-                        (Profile::Shared, "Two motors, one master ID"),
-                        (Profile::Distinct, "Two motors, separate master IDs"),
-                    ] {
-                        ui.radio_value(&mut self.profile, profile, label);
-                    }
-                });
-            }
-        } else {
-            ui.strong(format!("Channel · {}", self.source.channel()));
-        }
         ui.horizontal_wrapped(|ui| {
-            if self.worker.is_none()
-                && ui
-                    .add_enabled(self.source.ready(), egui::Button::new("Connect"))
-                    .clicked()
-            {
-                self.connect();
-            }
-            if self.connected
-                && ui
-                    .add_enabled(!self.busy, egui::Button::new("Discover"))
-                    .clicked()
-            {
-                self.submit(Command::Discover);
-            }
-            if self.worker.is_some() && ui.button("Disconnect channel").clicked() {
-                self.close("Disconnected by operator".into());
+            if self.worker.is_none() {
+                self.choose_source(ui);
+            } else {
+                let rate = self.bitrates.0.map(|r| format!(" · {} kbps", r / 1000));
+                let channel = self.source.channel();
+                ui.strong(format!(
+                    "{} {channel}{}",
+                    icon::PLUGS_CONNECTED,
+                    rate.unwrap_or_default()
+                ));
+                if self.connected
+                    && appearance::button(ui, !self.busy, icon::MAGNIFYING_GLASS, "Discover")
+                        .clicked()
+                {
+                    self.submit(Command::Discover);
+                }
+                if appearance::button(ui, true, icon::PLUG, "Disconnect").clicked() {
+                    self.close("Disconnected by operator".into());
+                }
+                self.link_rates(ui);
             }
         });
-        if self.batch_active
-            && ui.button("Cancel after current register").clicked()
-            && let Some(w) = &self.worker
-        {
-            w.cancel_batch.store(true, Ordering::Release);
-            self.status = "Cancelling after current register".into();
+        if self.worker.is_none() && self.source == Source::Simulation {
+            ui.horizontal_wrapped(|ui| {
+                for (profile, label) in [
+                    (Profile::Dm3520, "One DM3520"),
+                    (Profile::Shared, "Two motors, one master ID"),
+                    (Profile::Distinct, "Two motors, separate master IDs"),
+                ] {
+                    ui.radio_value(&mut self.profile, profile, label);
+                }
+            });
         }
-        if !self.status.is_empty() {
-            appearance::status(ui, &self.status);
+        ui.horizontal_wrapped(|ui| {
+            if !self.status.is_empty() {
+                appearance::status(ui, &self.status);
+            }
+            if self.batch_active
+                && appearance::button(ui, true, icon::X, "Cancel after current register").clicked()
+                && let Some(w) = &self.worker
+            {
+                w.cancel_batch.store(true, Ordering::Release);
+                self.status = "Cancelling after current register".into();
+            }
+            if self.connected
+                && self.status.contains(" batch:")
+                && let Some(panel) = self.selected.and_then(|m| self.panels.get_mut(&m))
+                && panel.has_failures()
+                && ui.button("Inspect failed registers").clicked()
+            {
+                self.page = Page::Registers;
+                panel.inspect_failures();
+            }
+        });
+    }
+    fn choose_source(&mut self, ui: &mut egui::Ui) {
+        for d in &self.devices {
+            ui.add_enabled_ui(d.up, |ui| {
+                let source = Source::Interface(d.name.clone());
+                let selected = self.source == source;
+                if appearance::choice(ui, selected, icon::USB, &d.label).clicked() {
+                    self.source = source;
+                }
+            });
         }
-        if self.connected
-            && self.status.contains(" batch:")
-            && let Some(panel) = self.selected.and_then(|m| self.panels.get_mut(&m))
-            && panel.has_failures()
-            && ui.button("Inspect failed registers").clicked()
-        {
-            self.page = Page::Registers;
-            panel.inspect_failures();
+        let simulation = self.source == Source::Simulation;
+        if appearance::choice(ui, simulation, icon::MONITOR, "Simulator").clicked() {
+            self.source = Source::Simulation;
         }
+        if appearance::icon_button(ui, true, icon::ARROWS_CLOCKWISE, "Refresh devices").clicked() {
+            self.refresh_devices();
+        }
+        let ready = self.source.ready();
+        if appearance::button(ui, ready, icon::PLUGS_CONNECTED, "Connect").clicked() {
+            self.connect();
+        }
+    }
+    fn link_rates(&mut self, ui: &mut egui::Ui) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let rates = self.meter.rates(worker.elapsed(), self.bitrates);
+        let mut text = format!(
+            "{} {}/s  {} {}/s",
+            icon::ARROW_UP,
+            rates.sent,
+            icon::ARROW_DOWN,
+            rates.received
+        );
+        if let Some(load) = rates.load {
+            text.push_str(&format!("  {} {:.1} %", icon::GAUGE, load * 100.));
+        }
+        let response = ui
+            .label(text)
+            .on_hover_text("Frames sent and received per second, and bus load without stuff bits");
+        let load = rates.load.map_or(String::new(), |load| {
+            format!(", bus load {:.1} percent", load * 100.)
+        });
+        let spoken = format!(
+            "{} frames sent and {} received per second{load}",
+            rates.sent, rates.received
+        );
+        appearance::name(&response, &spoken);
     }
     fn select_target(&mut self, ui: &mut egui::Ui) {
         let previous = self.selected;
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!self.busy && !self.streaming, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for c in &self.candidates {
-                        let m = c.motor;
-                        let label = format!(
-                            "ESC {:03X} · Master {:03X}",
-                            m.esc.as_raw(),
-                            m.master.as_raw()
-                        );
-                        if c.conflicting_rate {
-                            ui.label(format!("{label} · conflicting replies"));
-                        } else {
-                            ui.radio_value(&mut self.selected, Some(m), label);
-                        }
+                for c in &self.candidates {
+                    let m = c.motor;
+                    let label = format!(
+                        "ESC {:03X} · Master {:03X}",
+                        m.esc.as_raw(),
+                        m.master.as_raw()
+                    );
+                    if c.conflicting_rate {
+                        ui.label(format!("{label} · conflicting replies"));
+                    } else if appearance::choice(ui, self.selected == Some(m), icon::ENGINE, &label)
+                        .clicked()
+                    {
+                        self.selected = Some(m);
                     }
-                });
+                }
             });
+            if let Some(motor) = self.selected {
+                self.motor_state(ui, motor);
+            }
         });
         if previous != self.selected {
             self.status.clear();
             self.read_unknown_target();
         }
-        if let Some(motor) = self.selected {
-            self.motor_state(ui, motor);
-        }
     }
     fn motor_state(&mut self, ui: &mut egui::Ui, motor: Motor) {
-        ui.horizontal_wrapped(|ui| {
-            for (label, action) in [("Enable", Action::Enable), ("Disable", Action::Disable)] {
-                if ui.button(label).clicked() {
-                    self.act(motor, action);
-                }
+        for (icon, label, action) in [
+            (icon::POWER, "Enable", Action::Enable),
+            (icon::PROHIBIT, "Disable", Action::Disable),
+        ] {
+            if appearance::button(ui, true, icon, label).clicked() {
+                self.act(motor, action);
             }
-            if let Some((_, f)) = self.waveform.last(motor) {
-                appearance::motor_state(ui, f.state);
-                ui.label(format!(
-                    "MOS {} °C · winding {} °C",
-                    f.mos_celsius, f.winding_celsius
-                ));
-            }
-            let low = |m: Motor| (m.master, m.esc.as_raw() & 15);
-            if self
-                .candidates
-                .iter()
-                .any(|c| c.motor != motor && low(c.motor) == low(motor))
-            {
-                ui.label("State hidden: another motor answers with the same IDs. Change MST_ID.");
-            }
-        });
+        }
+        if let Some((_, f)) = self.waveform.last(motor) {
+            appearance::motor_state(ui, f.state);
+            ui.label(format!(
+                "{} MOS {} °C · winding {} °C",
+                icon::THERMOMETER_SIMPLE,
+                f.mos_celsius,
+                f.winding_celsius
+            ));
+        }
+        let low = |m: Motor| (m.master, m.esc.as_raw() & 15);
+        if self
+            .candidates
+            .iter()
+            .any(|c| c.motor != motor && low(c.motor) == low(motor))
+        {
+            ui.label("State hidden: another motor answers with the same IDs. Change MST_ID.");
+        }
     }
     fn act(&mut self, motor: Motor, action: Action) {
         let reported = self.panels.get(&motor).and_then(registers::Panel::mode);
@@ -640,12 +698,14 @@ impl App {
         };
         let mut outputs = vec![];
         let panel = self.panels.get(&motor);
-        let reported = panel.and_then(registers::Panel::mode);
-        let limits = panel.and_then(registers::Panel::limits);
+        let view = drive::View {
+            panel,
+            rpm: self.waveform.rpm,
+            idle: !self.busy,
+            active: self.streaming,
+        };
         let drive = self.drives.entry(motor).or_default();
-        let (idle, active) = (!self.busy, self.streaming);
-        let mut controls =
-            |ui: &mut egui::Ui| outputs = drive.show(ui, motor, reported, limits, idle, active);
+        let controls = |ui: &mut egui::Ui| outputs = drive.show(ui, motor, view);
         if ui.available_width() >= 900. {
             ui.columns_const(|[left, right]| {
                 controls(left);
@@ -843,6 +903,7 @@ impl eframe::App for App {
         let preferences = Preferences {
             zoom: self.zoom,
             visible_samples: self.waveform.visible,
+            rpm: self.waveform.rpm,
         };
         eframe::set_value(storage, eframe::APP_KEY, &preferences);
     }
@@ -870,27 +931,36 @@ impl eframe::App for App {
                     }
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        for (page, label, available) in [
+                        for (page, icon, label, available) in [
                             (
                                 Page::Registers,
+                                icon::LIST_BULLETS,
                                 "Registers",
                                 self.connected && self.selected.is_some(),
                             ),
                             (
                                 Page::Drive,
+                                icon::WAVE_SINE,
                                 "Drive and waveforms",
                                 self.waveform.has_target() || self.selected.is_some(),
                             ),
                             (
                                 Page::Traffic,
+                                icon::ARROWS_DOWN_UP,
                                 "CAN traffic",
                                 !self.captured_channel.is_empty(),
                             ),
-                            (Page::Queue, "Raw CAN queue", self.connected),
-                            (Page::Devices, "Device manager", cfg!(target_os = "linux")),
-                            (Page::Display, "Display", true),
+                            (Page::Queue, icon::QUEUE, "Raw CAN queue", self.connected),
+                            (
+                                Page::Devices,
+                                icon::USB,
+                                "Device manager",
+                                cfg!(target_os = "linux"),
+                            ),
+                            (Page::Display, icon::TEXT_AA, "Display", true),
                         ] {
-                            if available && ui.selectable_label(self.page == page, label).clicked()
+                            if available
+                                && appearance::choice(ui, self.page == page, icon, label).clicked()
                             {
                                 self.page = page;
                                 if page == Page::Devices {
@@ -955,12 +1025,14 @@ fn invalid_preferences_fall_back_to_display_defaults() {
         let saved = Preferences {
             zoom,
             visible_samples: 7,
+            rpm: false,
         };
         assert_eq!(saved.validated(), Preferences::default());
     }
     let chosen = Preferences {
         zoom: 2.,
         visible_samples: 4096,
+        rpm: true,
     };
     assert_eq!(chosen.validated(), chosen);
     let mut app = App::new(Source::Simulation);

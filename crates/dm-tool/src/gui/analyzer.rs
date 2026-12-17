@@ -1,4 +1,7 @@
-use super::worker::Record;
+use super::{
+    appearance::{self, icon},
+    worker::Record,
+};
 use can::{Format, Frame, Id, Origin};
 use dm_motor::Traffic;
 use eframe::egui;
@@ -240,7 +243,7 @@ impl Analyzer {
                         ui.strong(format!("{label}: {value}"));
                     }
                 }
-                if ui.button("Clear filters").clicked() {
+                if appearance::button(ui, true, icon::X, "Clear filters").clicked() {
                     self.filter = Filter::default();
                     self.refilter();
                 }
@@ -305,13 +308,8 @@ impl Analyzer {
             if old != self.filter {
                 self.refilter();
             }
-            if ui
-                .add_enabled(
-                    !self.selected.is_empty(),
-                    egui::Button::new("Copy selected rows"),
-                )
-                .clicked()
-            {
+            let chosen = !self.selected.is_empty();
+            if appearance::button(ui, chosen, icon::COPY, "Copy selected rows").clicked() {
                 ui.ctx().copy_text(
                     self.selected
                         .iter()
@@ -329,13 +327,8 @@ impl Analyzer {
             });
             let l = ui.label("Traffic CSV or XLSX path");
             ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
-            if ui
-                .add_enabled(
-                    !self.path.is_empty() && self.omitted.iter().any(|v| !*v),
-                    egui::Button::new("Export filtered traffic"),
-                )
-                .clicked()
-            {
+            let ready = !self.path.is_empty() && self.omitted.iter().any(|v| !*v);
+            if appearance::button(ui, ready, icon::EXPORT, "Export filtered traffic").clicked() {
                 self.status = match self.export(Path::new(&self.path), channel) {
                     Ok(()) => format!("Exported {} records", self.visible.len()),
                     Err(e) => format!("Export failed: {e}"),
@@ -360,10 +353,13 @@ impl Analyzer {
                     "{:>9}  {:<10} {:<8} {:<10} {:>3}  {}",
                     "Time (ms)", "Direction", "ID (hex)", "Frame", "DLC", "Data (hex)"
                 ));
+                ui.spacing_mut().item_spacing.y = 0.;
+                let row = ui.spacing().interact_size.y;
+                let left = ui.ctx().content_rect().bottom() - ui.cursor().top() - 24.;
                 egui::ScrollArea::vertical()
                     .id_salt("traffic")
-                    .max_height(280.)
-                    .show_rows(ui, 20., self.visible.len(), |ui, range| {
+                    .max_height(left.max(280.))
+                    .show_rows(ui, row, self.visible.len(), |ui, range| {
                         for i in range {
                             let seq = self.visible[i];
                             let record = self.record(seq);

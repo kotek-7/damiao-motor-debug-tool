@@ -39,6 +39,11 @@ pub enum RowResult {
     /// The motor acknowledged a bit rate it now uses instead of this link's.
     Acknowledged([u8; 4]),
     InvalidFloat([u8; 4]),
+    /// The motor answered with another value than requested.
+    Refused {
+        requested: [u8; 4],
+        answered: [u8; 4],
+    },
     Failed(String),
     Skipped,
 }
@@ -111,6 +116,13 @@ impl<C: Channel> Controller<C> {
                                 RowResult::Verified(write.raw)
                             }
                         }
+                        Err(
+                            WriteError::EchoMismatch(answered)
+                            | WriteError::ReadbackMismatch(answered),
+                        ) => RowResult::Refused {
+                            requested: write.raw,
+                            answered,
+                        },
                         Err(e) => {
                             interrupted = matches!(&e, WriteError::Write(e) | WriteError::Readback(e) if e.ends_session());
                             RowResult::Failed(e.to_string())

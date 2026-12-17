@@ -1,4 +1,8 @@
-use super::{appearance, worker::Record};
+use super::{
+    appearance::{self, icon},
+    drive::velocity_unit,
+    worker::Record,
+};
 use can::Origin;
 use dm_motor::{Feedback, Limits, Motor, Traffic, state_text};
 use eframe::egui;
@@ -17,27 +21,52 @@ struct Sample {
     payload: [u8; 8],
     limits: Option<Limits>,
 }
+/// How the codes of the feedback are shown.
+#[derive(Clone, Copy)]
+struct Units {
+    /// All shown samples came with the full-scale values of their motor.
+    scaled: bool,
+    rpm: bool,
+}
+impl Units {
+    fn name(self, index: usize) -> &'static str {
+        match index {
+            3 | 4 => "°C",
+            _ if !self.scaled => "raw",
+            0 => "rad",
+            1 => velocity_unit(self.rpm).0,
+            _ => "N·m",
+        }
+    }
+    fn physical(self, f: Feedback, limits: Limits) -> [f64; 3] {
+        let [p, v, t] = physical(f, limits);
+        [p, v * velocity_unit(self.rpm).1, t]
+    }
+}
 impl Sample {
-    fn values(&self, scaled: bool) -> [f64; 5] {
+    fn values(&self, units: Units) -> [f64; 5] {
         let f = self.f;
         let [p, v, t] = self
             .limits
-            .filter(|_| scaled)
-            .map(|limits| physical(f, limits))
+            .filter(|_| units.scaled)
+            .map(|limits| units.physical(f, limits))
             .unwrap_or_else(|| [f.position, f.velocity, f.torque].map(f64::from));
         let [mos, winding] = [f.mos_celsius, f.winding_celsius].map(f64::from);
         [p, v, t, mos, winding]
     }
     /// The step between two adjacent codes.
-    fn resolution(&self, index: usize, scaled: bool) -> f64 {
+    fn resolution(&self, index: usize, units: Units) -> f64 {
         let next = Feedback {
             position: self.f.position ^ 1,
             velocity: self.f.velocity ^ 1,
             torque: self.f.torque ^ 1,
             ..self.f
         };
-        match self.limits.filter(|_| scaled && index < 3) {
-            Some(limits) => (physical(next, limits)[index] - physical(self.f, limits)[index]).abs(),
+        match self.limits.filter(|_| units.scaled && index < 3) {
+            Some(limits) => {
+                let [a, b] = [next, self.f].map(|f| units.physical(f, limits)[index]);
+                (a - b).abs()
+            }
             None => 0.2,
         }
     }
@@ -61,20 +90,11 @@ fn nearest(data: &[Sample], t: f64) -> usize {
         right
     }
 }
-fn slope(start: Sample, end: Sample, index: usize, scaled: bool) -> Option<f64> {
+fn slope(start: Sample, end: Sample, index: usize, units: Units) -> Option<f64> {
     let dt = end.time.checked_sub(start.time)?.as_secs_f64();
-    (dt > 0.).then(|| (end.values(scaled)[index] - start.values(scaled)[index]) / dt)
+    (dt > 0.).then(|| (end.values(units)[index] - start.values(units)[index]) / dt)
 }
 const SERIES: [&str; 5] = ["Position", "Velocity", "Torque", "MOS", "Winding"];
-fn unit(index: usize, scaled: bool) -> &'static str {
-    match index {
-        3 | 4 => "°C",
-        _ if !scaled => "raw",
-        0 => "rad",
-        1 => "rad/s",
-        _ => "N·m",
-    }
-}
 pub(super) const VISIBLE_SAMPLES: [usize; 4] = [25, 100, 500, 4096];
 pub(super) struct Waveform {
     samples: VecDeque<Sample>,
@@ -83,6 +103,7 @@ pub(super) struct Waveform {
     evicted: usize,
     target: Option<Motor>,
     pub(super) visible: usize,
+    pub(super) rpm: bool,
     series: [bool; 5],
     cursor: usize,
     selected_sample: Option<usize>,
@@ -99,6 +120,7 @@ impl Default for Waveform {
             evicted: 0,
             target: None,
             visible: 100,
+            rpm: false,
             series: [true, true, true, false, false],
             cursor: 0,
             selected_sample: None,
@@ -174,6 +196,9 @@ impl Waveform {
                 m.master.as_raw(),
                 data.len()
             ));
+            for rpm in [false, true] {
+                ui.selectable_value(&mut self.rpm, rpm, velocity_unit(rpm).0);
+            }
             if self.evicted > 0 {
                 ui.label(format!("{} oldest samples discarded", self.evicted));
             }
@@ -188,7 +213,10 @@ impl Waveform {
             ui.label("No feedback received");
             return;
         }
-        let scaled = data.iter().all(|s| s.limits.is_some());
+        let units = Units {
+            scaled: data.iter().all(|s| s.limits.is_some()),
+            rpm: self.rpm,
+        };
         ui.horizontal_wrapped(|ui| {
             for (i, name) in SERIES.iter().enumerate() {
                 ui.checkbox(&mut self.series[i], *name);
@@ -215,13 +243,13 @@ impl Waveform {
             }
             let points: Vec<[f64; 2]> = range
                 .iter()
-                .map(|s| [s.time.as_secs_f64(), s.values(scaled)[i]])
+                .map(|s| [s.time.as_secs_f64(), s.values(units)[i]])
                 .collect();
             let (low, high) = points
                 .iter()
                 .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
             // 静止中の1コードの揺れを、縦軸いっぱいに拡大しない。
-            let margin = 10. * range[0].resolution(i, scaled);
+            let margin = 10. * range[0].resolution(i, units);
             let plot = Plot::new((link, i))
                 .height(120.)
                 .allow_drag(false)
@@ -229,7 +257,7 @@ impl Waveform {
                 .link_axis(link, egui::Vec2b::new(true, false))
                 .custom_y_axes(vec![
                     AxisHints::new_y()
-                        .label(format!("{name} ({})", unit(i, scaled)))
+                        .label(format!("{name} ({})", units.name(i)))
                         .label_spacing(12.0..=20.0)
                         .min_thickness(64.),
                 ])
@@ -277,22 +305,22 @@ impl Waveform {
             self.cursor.min(data.len() - 1)
         };
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(self.cursor > 0, egui::Button::new("Previous sample"))
-                .clicked()
-            {
+            let (first, last) = (self.cursor == 0, self.cursor + 1 == data.len());
+            if appearance::icon_button(ui, !first, icon::CARET_LEFT, "Previous sample").clicked() {
                 self.follow = false;
                 self.cursor -= 1;
             }
-            if ui
-                .add_enabled(
-                    self.cursor + 1 < data.len(),
-                    egui::Button::new("Next sample"),
-                )
-                .clicked()
-            {
+            if appearance::icon_button(ui, !last, icon::CARET_RIGHT, "Next sample").clicked() {
                 self.follow = false;
                 self.cursor += 1;
+            }
+            let mark = "Mark range start at this sample";
+            if appearance::icon_button(ui, true, icon::FLAG, mark).clicked() {
+                self.anchor = Some(data[self.cursor]);
+            }
+            let marked = self.anchor.is_some();
+            if appearance::icon_button(ui, marked, icon::FLAG_BANNER, "Clear range").clicked() {
+                self.anchor = None;
             }
             ui.checkbox(&mut self.follow, "Follow latest");
         });
@@ -313,9 +341,9 @@ impl Waveform {
             .enumerate()
             .filter(|(i, _)| self.series[*i])
             .map(|(i, name)| {
-                let unit = unit(i, scaled);
+                let unit = units.name(i);
                 let digits = if unit == "raw" || unit == "°C" { 0 } else { 4 };
-                format!("{name} {:.digits$} {unit}", s.values(scaled)[i])
+                format!("{name} {:.digits$} {unit}", s.values(units)[i])
             })
             .collect();
         if !readings.is_empty() {
@@ -326,15 +354,6 @@ impl Waveform {
             s.f.motor.master.as_raw(),
             hex::encode_upper(s.payload)
         ));
-        if ui.button("Mark range start at this sample").clicked() {
-            self.anchor = Some(s);
-        }
-        if ui
-            .add_enabled(self.anchor.is_some(), egui::Button::new("Clear range"))
-            .clicked()
-        {
-            self.anchor = None;
-        }
         let subset = match self.anchor {
             Some(t) => {
                 let lo = t.sequence.min(s.sequence);
@@ -353,9 +372,9 @@ impl Waveform {
                     ));
                     for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
                         if let Some(rate) =
-                            slope(selected[0], selected[selected.len() - 1], i, scaled)
+                            slope(selected[0], selected[selected.len() - 1], i, units)
                         {
-                            ui.label(format!("{name} slope: {rate:.5} {}/s", unit(i, scaled)));
+                            ui.label(format!("{name} slope: {rate:.5} {}/s", units.name(i)));
                         }
                     }
                     selected
@@ -366,13 +385,8 @@ impl Waveform {
         ui.collapsing("Export waveform CSV", |ui| {
             let l = ui.label("CSV path");
             ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
-            if ui
-                .add_enabled(
-                    !self.path.trim().is_empty() && !subset.is_empty(),
-                    egui::Button::new("Save captured samples"),
-                )
-                .clicked()
-            {
+            let ready = !self.path.trim().is_empty() && !subset.is_empty();
+            if appearance::button(ui, ready, icon::EXPORT, "Save captured samples").clicked() {
                 self.export_result = match export(Path::new(&self.path), subset) {
                     Ok(()) => format!("Saved {} samples", subset.len()),
                     Err(e) => format!("Export failed: {e}"),
@@ -472,9 +486,18 @@ mod tests {
         for (t, expected) in [(-1., 0), (0.5, 0), (1., 0), (1.5, 1), (4., 1)] {
             assert_eq!(nearest(&[a, b], t), expected);
         }
-        assert_eq!(slope(a, a, 0, false), None);
-        assert_eq!(slope(b, a, 0, false), None);
-        assert_eq!(slope(a, b, 0, false), Some(10.));
+        let raw = Units {
+            scaled: false,
+            rpm: false,
+        };
+        let rpm = Units {
+            scaled: true,
+            rpm: true,
+        };
+        assert!((b.values(rpm)[1] - 95.492_965).abs() < 1e-5);
+        assert_eq!(slope(a, a, 0, raw), None);
+        assert_eq!(slope(b, a, 0, raw), None);
+        assert_eq!(slope(a, b, 0, raw), Some(10.));
         let packet = Record {
             elapsed: Duration::ZERO,
             traffic: Traffic::Received(can::Reception {

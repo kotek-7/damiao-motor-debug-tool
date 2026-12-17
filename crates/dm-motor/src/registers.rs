@@ -91,6 +91,10 @@ impl Register {
         {
             return String::from_utf8_lossy(&raw[..used]).into_owned();
         }
+        self.number(raw)
+    }
+
+    pub fn number(&self, raw: [u8; 4]) -> String {
         match self.kind {
             U32 => u32::from_le_bytes(raw).to_string(),
             F32 => f32::from_le_bytes(raw).to_string(),

@@ -1,4 +1,8 @@
-use super::worker::{Command, Schedule, Transmit};
+use super::{
+    appearance::{self, icon},
+    registers::Panel,
+    worker::{Command, Schedule, Transmit},
+};
 use dm_motor::{Action, Limits, Mode, Motor, RegisterWrite, Setpoint};
 use eframe::egui;
 use std::time::Duration;
@@ -20,6 +24,22 @@ pub(super) fn action(motor: Motor, mode: Mode, action: Action) -> Option<Transmi
     let frame = motor.action(mode, action)?;
     let twice = matches!(action, Action::Enable | Action::Disable);
     Some(Transmit::Once(vec![frame; if twice { 2 } else { 1 }]))
+}
+
+const RPM: f64 = 60. / std::f64::consts::TAU;
+
+/// The unit velocities are shown and entered in. Frames always use rad/s.
+pub(super) fn velocity_unit(rpm: bool) -> (&'static str, f64) {
+    if rpm { ("rpm", RPM) } else { ("rad/s", 1.) }
+}
+
+pub(super) struct View<'a> {
+    pub panel: Option<&'a Panel>,
+    pub rpm: bool,
+    /// No exchange is in progress.
+    pub idle: bool,
+    /// Periodic transmission is active.
+    pub active: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -101,7 +121,8 @@ impl Drive {
         }
     }
 
-    fn sliders(&mut self, ui: &mut egui::Ui, mode: Mode, limits: Limits) {
+    fn sliders(&mut self, ui: &mut egui::Ui, mode: Mode, limits: Limits, rpm: bool) {
+        let (unit, factor) = velocity_unit(rpm);
         let Limits {
             position: p,
             velocity: v,
@@ -115,41 +136,56 @@ impl Drive {
         );
         let uses_torque = matches!(mode, Mode::Mit | Mode::Cst);
         let mit = mode == Mode::Mit;
+        let velocity_name = format!("Velocity ({unit})");
         egui::Grid::new("setpoint").num_columns(2).show(ui, |ui| {
-            for (used, name, value, range) in [
-                (uses_position, "Position (rad)", &mut self.position, -p..=p),
+            for (used, name, value, range, factor) in [
+                (
+                    uses_position,
+                    "Position (rad)",
+                    &mut self.position,
+                    -p..=p,
+                    1.,
+                ),
                 (
                     mode != Mode::Cst,
-                    "Velocity (rad/s)",
+                    velocity_name.as_str(),
                     &mut self.velocity,
                     -v..=v,
+                    factor,
                 ),
-                (uses_torque, "Torque (N·m)", &mut self.torque, -t..=t),
-                (mit, "Kp", &mut self.kp, 0.0..=kp),
-                (mit, "Kd", &mut self.kd, 0.0..=kd),
+                (uses_torque, "Torque (N·m)", &mut self.torque, -t..=t, 1.),
+                (mit, "Kp", &mut self.kp, 0.0..=kp, 1.),
+                (mit, "Kd", &mut self.kd, 0.0..=kd, 1.),
                 (
                     mode == Mode::Pvt,
                     "Current (fraction of maximum)",
                     &mut self.current,
                     0.0..=1.,
+                    1.,
                 ),
             ] {
                 if used {
                     let label = ui.label(name);
                     ui.horizontal(|ui| {
+                        let shown = |v: f32| f64::from(v) * factor;
                         // 入力途中の数値を、送信中の指令へ反映しない。
                         ui.add(
-                            egui::Slider::new(value, range)
-                                .clamping(egui::SliderClamping::Never)
-                                .update_while_editing(false)
-                                .max_decimals(3),
+                            egui::Slider::from_get_set(
+                                shown(*range.start())..=shown(*range.end()),
+                                |entered| {
+                                    if let Some(v) = entered {
+                                        *value = (v / factor) as f32;
+                                    }
+                                    shown(*value)
+                                },
+                            )
+                            .clamping(egui::SliderClamping::Never)
+                            .update_while_editing(false)
+                            .max_decimals(3),
                         )
                         .labelled_by(label.id);
-                        if ui
-                            .button("0")
-                            .on_hover_text(format!("Set {name} to 0"))
-                            .clicked()
-                        {
+                        let reset = format!("Set {name} to 0");
+                        if appearance::icon_button(ui, true, "0", &reset).clicked() {
                             *value = 0.;
                         }
                     });
@@ -159,22 +195,27 @@ impl Drive {
         });
     }
 
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        motor: Motor,
-        reported: Option<Mode>,
-        limits: Option<Limits>,
-        idle: bool,
-        active: bool,
-    ) -> Vec<Output> {
+    pub fn show(&mut self, ui: &mut egui::Ui, motor: Motor, view: View) -> Vec<Output> {
+        let View {
+            panel,
+            rpm,
+            idle,
+            active,
+        } = view;
         let mut out = vec![];
+        let reported = panel.and_then(Panel::mode);
+        let limits = panel.and_then(Panel::limits);
         let mode = self.mode(reported);
         ui.horizontal_wrapped(|ui| {
             ui.label("Mode");
             for candidate in Mode::ALL {
                 let button = egui::Button::selectable(mode == candidate, mode_text(candidate));
-                if ui.add_enabled(idle, button).clicked() && candidate != mode {
+                let refused = panel.is_some_and(|p| p.refuses(candidate));
+                let mut response = ui.add_enabled(idle && !refused, button);
+                if refused {
+                    response = response.on_disabled_hover_text("This motor refused the mode.");
+                }
+                if response.clicked() && candidate != mode {
                     self.fallback = candidate;
                     // 前のモードの指令IDでは、切替後のモーターに届かない。
                     if active {
@@ -187,11 +228,11 @@ impl Drive {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            for (label, kind) in [
-                ("Set zero position", Action::SaveZero),
-                ("Clear error", Action::ClearError),
+            for (icon, label, kind) in [
+                (icon::TARGET, "Set zero position", Action::SaveZero),
+                (icon::BROOM, "Clear error", Action::ClearError),
             ] {
-                if ui.button(label).clicked() {
+                if appearance::button(ui, true, icon, label).clicked() {
                     out.extend(action(motor, mode, kind).map(Output::Transmit));
                 }
             }
@@ -205,7 +246,7 @@ impl Drive {
         let frame = match (self.request, limits) {
             (Request::Status, _) => Some(motor.status_request()),
             (Request::Setpoint, Some(limits)) => {
-                self.sliders(ui, mode, limits);
+                self.sliders(ui, mode, limits, rpm);
                 let frame = motor.command(self.setpoint(mode), limits);
                 if frame.is_none() {
                     ui.label("This ESC ID leaves no CAN ID for the selected mode.");
@@ -231,19 +272,21 @@ impl Drive {
             count: (self.count != 0).then_some(self.count),
         });
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(schedule.is_some(), egui::Button::new("Send once"))
-                .clicked()
-            {
+            let ready = schedule.is_some();
+            if appearance::button(ui, ready, icon::PAPER_PLANE_TILT, "Send once").clicked() {
                 let frame = schedule.as_ref().unwrap().frame.clone();
                 out.push(Output::Transmit(Transmit::Once(vec![frame])));
             }
-            let start = egui::Button::new("Start periodic transmission");
-            if !active && ui.add_enabled(schedule.is_some(), start).clicked() {
+            if !active
+                && appearance::button(ui, ready, icon::REPEAT, "Start periodic transmission")
+                    .clicked()
+            {
                 self.sent = schedule.clone();
                 out.push(Output::Transmit(Transmit::Periodic(schedule.clone())));
             }
-            if active && ui.button("Stop periodic transmission").clicked() {
+            if active
+                && appearance::button(ui, true, icon::STOP, "Stop periodic transmission").clicked()
+            {
                 out.push(Output::Transmit(Transmit::Periodic(None)));
             }
         });

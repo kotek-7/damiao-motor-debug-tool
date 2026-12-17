@@ -11,13 +11,14 @@ clap = { version = "4.5", features = ["derive"] }
 hex = "0.4"
 can.workspace = true
 dm-motor.workspace = true
-eframe = { version = "0.37", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
-egui_plot = { version = "0.38", optional = true }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+egui_plot = { version = "0.39", optional = true }
 serde = { workspace = true, optional = true }
 csv = { version = "1.4", optional = true }
 tempfile = { version = "3", optional = true }
 
 rust_xlsxwriter = { version = "0.106", optional = true, features = ["constant_memory"] }
+egui-phosphor = { version = "0.15", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix.workspace = true
@@ -30,7 +31,7 @@ nix = { workspace = true, features = ["fs", "term"] }
 calamine = "0.40"
 
 [features]
-gui = ["dep:open", "dep:eframe", "dep:egui_plot", "dep:csv", "dep:serde", "dep:tempfile", "dep:rust_xlsxwriter"]
+gui = ["dep:open", "dep:eframe", "dep:egui-phosphor", "dep:egui_plot", "dep:csv", "dep:serde", "dep:tempfile", "dep:rust_xlsxwriter"]
 
 [package.metadata.dist]
 dist = true
