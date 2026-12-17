@@ -50,6 +50,13 @@ pub fn status(ui: &mut egui::Ui, message: &str) {
     } else {
         TEXT
     };
+    live_label(ui, message, color);
+}
+pub fn motor_state(ui: &mut egui::Ui, state: u8) {
+    let color = if state > 1 { ERROR } else { TEXT };
+    live_label(ui, dm_motor::state_text(state), color);
+}
+fn live_label(ui: &mut egui::Ui, message: &str, color: Color32) {
     let response = ui.add(
         egui::Label::new(egui::RichText::new(message).color(color))
             .sense(egui::Sense::focusable_noninteractive()),

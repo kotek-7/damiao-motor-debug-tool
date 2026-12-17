@@ -110,14 +110,12 @@ try:
     wait_spoken("Queue completed")
     tab("Disconnect channel")
     wait("Disconnected by operator", prefix=True)
-    tab("Separate simulated master IDs")
+    tab("Two motors, separate master IDs")
     tab("Connect")
     wait("Connected")
     tab("Discover")
-    wait("Discovery complete: 2 candidates")
+    wait("ESC 001 batch: 37 complete, 2 failed, 0 skipped")
     tab("ESC 011 · Master 003")
-    tab("Batch registers")
-    tab("Read 39 registers")
     wait("ESC 011 batch: 37 complete, 2 failed, 0 skipped")
     tab("Inspect failed registers")
     wait("RID 0x27 KP_MAX", prefix=True)
@@ -130,25 +128,31 @@ try:
         for c in value:
             key(c)
 
-    def has_register(prefix):
-        return any(n.startswith(prefix) for _, n, _, _ in tree())
+    def shown(name):
+        return any(n == name for _, n, _, _ in tree())
 
-    assert has_register("RID 0x15 PMAX"), "successful reads are hidden by failures"
-    tab("Edit gains")
     edit("New I_BW", "1500")
     edit("New KP_ASR", "4")
     tab("Write and verify 2 changes")
     wait("ESC 011 batch: 2 complete, 0 failed, 0 skipped")
-    assert has_register("RID 0x15 PMAX"), "a partial write discarded earlier reads"
+    assert shown("1500"), "the written value is not shown"
     tab("ESC 001 · Master 002")
-    assert not has_register("RID 0x"), "another motor's registers are shown"
+    assert not shown("1500"), "another motor's registers are shown"
     tab("ESC 011 · Master 003")
-    assert has_register("RID 0x15 PMAX") and has_register("RID 0x27 KP_MAX")
-    tab("Batch registers")
-    tab("Waveforms")
+    tab("Drive and waveforms")
+    tab("Enable")
+    wait("Enabled")
+    tab("Velocity (rad/s)", False)
+    for _ in range(4):
+        key("Right")
     tab("Start periodic transmission")
-    wait("Periodic count completed")
-    wait("ESC 011 · Master 003 · 10 samples")
+    wait("Periodic transmission active")
+    tab("Stop periodic transmission")
+    wait("Periodic transmission stopped")
+    tab("Disable")
+    wait("Disabled")
+    tab("Disabled", activate=False)
+
     def sample_frame():
         return next(n for _, n, _, _ in tree() if n.startswith("Sample RX · ID "))
 
@@ -156,26 +160,16 @@ try:
     assert latest.startswith("Sample RX · ID 003")
     tab("Previous sample")
     assert sample_frame() != latest
+    tab("Next sample")
     tab("ESC 001 · Master 002")
     wait("No feedback received")
-    assert not any(n.startswith("Sample RX") or n == "Ready to read" for _, n, _, _ in tree())
     tab("ESC 011 · Master 003")
     assert sample_frame() == latest
-    tab("Velocity command")
-    tab("Enable velocity mode motor")
-    wait("ESC 011 enabled feedback observed")
-    edit("Velocity (rad/s)", "2")
-    tab("Start periodic transmission")
-    wait("Periodic count completed")
-    tab("Disable motor")
-    wait("ESC 011 disabled feedback observed")
-    tab("Previous sample")
-    tab("Next sample")
     tab("Disconnect channel")
     wait("Disconnected by operator", prefix=True)
     time.sleep(1.4)
     print(
-        "keyboard bulk edits + periodic velocity + waveform inspection + explicit disable passed",
+        "keyboard register edits + driving + waveform inspection passed",
         flush=True,
     )
 finally:

@@ -576,12 +576,7 @@ impl App {
                 }
             }
             if let Some((_, f)) = self.waveform.last(motor) {
-                let text = egui::RichText::new(state_text(f.state));
-                ui.label(if f.state > 1 {
-                    text.color(appearance::ERROR)
-                } else {
-                    text
-                });
+                appearance::motor_state(ui, f.state);
                 ui.label(format!(
                     "MOS {} °C · winding {} °C",
                     f.mos_celsius, f.winding_celsius

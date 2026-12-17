@@ -249,6 +249,9 @@ impl Waveform {
                     }
                     plot.line(Line::new(*name, points).color(appearance::PLOT));
                 });
+            let label = format!("{name} plot");
+            ui.ctx()
+                .accesskit_node_builder(plot.response.id, |node| node.set_label(label));
             let index = |p| {
                 data.len() - range.len() + nearest(range, plot.transform.value_from_position(p).x)
             };
