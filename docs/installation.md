@@ -97,4 +97,4 @@ dm-tool feedback 002 1101234567892A35 011:002
 dm-tool gui
 ```
 
-1行目はCAN接続を使わず、末尾に `MOS 42 °C winding 53 °C` と表示します。2行目はGUIを起動します。GUIはX11またはWaylandのグラフィカルセッション、OpenGL/EGL・表示ドライバ、XKBのライブラリを使用します。SocketCANの列挙にはiproute2、メニューへの登録とGUIからマニュアルを開く操作にはxdg-utilsが必要です。miseやtar.gzで導入する場合、これらはOS側で用意してください。配布バイナリの対象はglibc 2.39以降です。
+1行目はCAN接続を使わず、末尾に `MOS 42 °C winding 53 °C` と表示します。2行目はGUIを起動します。GUIはX11またはWaylandのグラフィカルセッション、OpenGL/EGL・表示ドライバ、XKBのライブラリを使用します。SocketCANの列挙にはiproute2、リンクの起動と設定にはpkexec（polkit）、SLCANの割当にはcan-utils、メニューへの登録とGUIからマニュアルを開く操作にはxdg-utilsが必要です。miseやtar.gzで導入する場合、これらはOS側で用意してください。配布バイナリの対象はglibc 2.39以降です。

@@ -4,13 +4,16 @@
 @command@ gui
 ```
 
-**CAN devices** でリンクを選んで **Connect → Discover** を押し、画面上部で **ESC · Master** を選びます。[仮想CANの接続と再探索](docs/vcan.md)
+1. **Device manager** でモーターと同じ速度を選び、**Start at** でリンクを起動します。起動済みなら不要です。
+2. **CAN devices** でリンクを選び、**Connect → Discover** を押します。
 
-| 調べる内容 | 操作 |
+| 目的 | 操作 |
 |---|---|
-| 温度や速度 | **Waveforms → Request status → Start periodic transmission**。波形の点を選ぶと値と受信データを確認できます。 |
-| 設定値 | **Registers → Batch registers → Read 39 registers**。失敗した項目は一覧の先頭に表示されます。値の編集は **Edit gains** を開きます。 |
-| 生の応答 | **CAN traffic** で受信行を確認します。再接続前の通信は **Traffic session** で選べます。 |
+| 運転と波形 | **Drive and waveforms** で指令値を決め、**Start periodic transmission → Enable**。**Disable** で力が抜けます。 |
+| 設定 | **Registers** で新しい値を入れて **Write and verify**。電源を切っても残すには、無効にして **Save to motor** を押します。 |
+| 生の通信 | **CAN traffic** で送受信を確認します。再接続前の通信は **Traffic session** で選べます。 |
+
+[仮想CANで試す](docs/vcan.md)
 
 ログに記録した応答を復号する場合は次のコマンドを実行します。
 
@@ -18,6 +21,6 @@
 @command@ feedback 002 1101234567892A35 011:002
 ```
 
-末尾の `MOS 42 °C winding 53 °C` がパワー素子と巻線の温度です。物理CANは一覧表示に対応しています。
+末尾の `MOS 42 °C winding 53 °C` がパワー素子と巻線の温度です。
 
 [更新と削除](docs/installation.md)。権利表示は **Display → About and licenses** から開けます。

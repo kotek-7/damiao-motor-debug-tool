@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=DAMIAO Motor Debug Tool
-Comment=Inspect DAMIAO motor responses and settings over CAN
-Comment[ja]=DAMIAOモーターの応答と設定値をCANで調べる
+Comment=Configure, drive and analyze DAMIAO motors over CAN
+Comment[ja]=DAMIAOモーターの設定・運転・解析をCANで行う
 TryExec=dm-tool
 Exec=dm-tool gui
 Icon=damiao-motor-debug-tool

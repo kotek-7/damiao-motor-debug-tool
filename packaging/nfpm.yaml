@@ -6,7 +6,7 @@ section: utils
 priority: optional
 maintainer: kotek-7 <kotek-7@users.noreply.github.com>
 homepage: https://github.com/kotek-7/damiao-motor-debug-tool
-description: DAMIAO CAN diagnostics with a graphical interface and offline CLI
+description: Configure, drive and analyze DAMIAO motors over CAN
 license: MIT
 contents:
   - src: dist/stage/dm-tool

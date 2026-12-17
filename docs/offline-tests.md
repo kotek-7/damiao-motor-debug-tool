@@ -21,11 +21,11 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact separate_motor_p
 
 1本目の試験では別プロセスがRTR要求を受け、拡張IDの64バイトFDフレームをBRS付きで返す。送信エコー、別プロセスの応答、もう一方のチャネルの無受信とClassicフレームを検査する。2本目では模擬モーターのプロセスを起動し、対象2台の読出、1台のI_BW変更・再読、他方の設定保持、誤ったID・RID・チャネルのタイムアウトを検査する。
 
-[ゲスト試験](../scripts/test-vcan-guest.sh)はQEMU内に2本のリンクを用意し、通信中のリンク切断と再接続も検査する。カーネルとモジュールの指定は[CIの実行例](../.github/workflows/ci.yml)を参照。
+[ゲスト試験](../scripts/test-vcan-guest.sh)はQEMU内に2本のリンクを用意し、通信中のリンク切断と再接続、仮想リンクの作成と削除、擬似端末を使ったSLCANの割当・送受信・解除も検査する。カーネルとモジュールの指定は[CIの実行例](../.github/workflows/ci.yml)を参照。
 
 ## GUIと配布パッケージ
 
-`bash scripts/test-orca.sh` は独立したXvfbとD-Busで、探索、失敗行からの復帰、編集、波形、切断をキーボード操作する。Orca、Speech Dispatcher、eSpeak NG、PythonのPyGObject・AT-SPI、xauth、xwininfo、libXtstを使用する。テーマの指定色と人が実際に見聞きする表示・音声は評価条件が異なる。
+`bash scripts/test-orca.sh` は独立したXvfbとD-Busで、探索、失敗行への移動、設定の編集、運転、波形、切断をキーボード操作する。Orca、Speech Dispatcher、eSpeak NG、PythonのPyGObject・AT-SPI、xauth、xwininfo、libXtstを使用する。テーマの指定色と人が実際に見聞きする表示・音声は評価条件が異なる。
 
 `bash packaging/build.sh dist/candidates` はdist、nFPM、cargo-aboutを使用する。`bash packaging/test-distribution.sh dist/candidates` はチェックサムを照合し、UbuntuとFedoraのコンテナでインストール、CLI復号、GUI起動、削除を試す。
 
@@ -33,7 +33,7 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact separate_motor_p
 
 ## 通信試験の限界
 
-従来CANにはトランザクション番号がない。タイムアウト後は、同じ組の返信をその接続中の成功判定に使わない。速度モードを再読できた対象への明示的な無効化は2回送信し、状態が照合できない場合は未確認と報告する。新しい要求の送信後に到着した、以前の成功応答と同一内容の複製は、電文だけでは区別できない。探索でも、同じESC IDとMaster IDを使う2台から同一の応答が返る場合、物理台数は判定できない。
+従来CANにはトランザクション番号がない。要求を送る前に届いていた返信は成功判定に使わない。期限切れの要求への遅れた返信が、同じ内容の次の要求の後に届いた場合は、電文だけでは区別できない。有効化と無効化は10 ms間隔で2回送る。探索でも、同じESC IDとMaster IDを使う2台から同一の応答が返る場合、物理台数は判定できない。
 
 ## CSVの形式
 

@@ -4,11 +4,11 @@
 
 # DAMIAO Motor Debug Tool
 
-モーターの温度、設定値、CANの応答を1つの画面で調べる
+DAMIAOモーターの設定、運転、CANの解析を1つの画面で
 
 [![Release](https://img.shields.io/github/v/release/kotek-7/damiao-motor-debug-tool?label=release&color=4f7fc4)](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/kotek-7/damiao-motor-debug-tool/ci.yml?branch=main&label=CI)](https://github.com/kotek-7/damiao-motor-debug-tool/actions/workflows/ci.yml) [![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-a5c249?logo=linux&logoColor=white)](docs/installation.md) [![MIT](https://img.shields.io/github/license/kotek-7/damiao-motor-debug-tool?color=8795a1)](LICENSE)
 
-[インストール](#インストール) · [画面で調べる](#画面で調べる) · [ログを復号する](#ログを復号する) · [資料](#資料)
+[インストール](#インストール) · [使い方](#使い方) · [ログを復号する](#ログを復号する) · [資料](#資料)
 
 <img src="docs/images/gui-waveforms.png" width="820" alt="MOSと巻線の温度波形。選択した点の時刻、温度、受信データが下に並ぶ">
 
@@ -46,23 +46,40 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 
 [Cargo・tar.gz、チェックサムの照合、更新と削除](docs/installation.md)
 
-## 画面で調べる
+## 使い方
 
 メニューから起動するか、`dm-tool gui` を実行します。
 
-**CAN devices** でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> → <kbd>ESC · Master</kbd> の順に押すと、選んだモーターを調べられます。ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。[仮想CANの準備](docs/vcan.md)
+1. 変換基板をつなぎ、**Device manager** でモーターと同じ速度を選んで <kbd>Start at</kbd> を押します。SLCANの基板は **Attach SLCAN adapter** で割り当てます。リンクがすでに起動していれば不要です。
+2. **CAN devices** でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、見つかったモーターの設定が読み出されます。
 
-### 温度や速度はいつ変わったか
+モーターは **ESC · Master** の組で表示されます。ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。
 
-**Waveforms** で間隔と回数を決めて <kbd>Start periodic transmission</kbd> を押すと、位置・速度・トルク・温度が波形になります。点を選べば、その時刻の値と元の受信データが並びます。2点を選ぶと傾きが分かり、波形はCSVに保存できます。
+### 動かして波形を見る
 
-### 設定は書き込めたか
+**Drive and waveforms** で指令値を決め、<kbd>Start periodic transmission</kbd> → <kbd>Enable</kbd> の順に押すとモーターが動きます。送信中に変えた値はすぐに反映されます。<kbd>Disable</kbd> で力が抜けます。
 
-<img src="docs/images/gui-registers.png" align="right" width="400" alt="39項目の読出結果。応答のない2項目が赤字で先頭に並び、ゲインの現在値と新しい値を見比べられる">
+位置・速度・トルク・温度は、指令への応答から波形になります。点を選べばその時刻の値と元の受信データが、2点を選べば傾きが分かり、CSVに保存できます。
 
-**Registers → Batch registers** の <kbd>Read 39 registers</kbd> で設定を一度に読み出します。応答のない項目は、理由とともに先頭へ赤字で並びます。
+| モード | 指令 |
+|---|---|
+| MIT | 位置、速度、トルク、Kp、Kd |
+| Position–velocity / CSP | 位置、速度 |
+| Velocity / CSV | 速度 |
+| PVT | 位置、速度、電流の上限 |
+| CST | トルク |
 
-**Edit gains** では電流帯域と速度・位置ループのゲインを変更できます。書き込みのたびに応答と再読値を照合し、一致した項目だけを完了と数えます。
+選べるモードはモーターの機種とファームウェアで決まります。対応しないモードを選ぶと、モーターが返した現在の番号とともに失敗と表示します。
+
+### 設定を変える
+
+<img src="docs/images/gui-registers.png" align="right" width="400" alt="設定の一覧。現在値の横に新しい値の入力欄が並ぶ">
+
+**Registers** で **New value** に値を入れ、<kbd>Write and verify</kbd> を押します。1項目ごとに応答と再読値を照合し、一致した項目だけを完了と数えます。失敗した項目は理由とともに先頭へ並びます。
+
+書き込んだ値は電源を切ると失われます。残すには、モーターを無効にして <kbd>Save to motor</kbd> を押します。
+
+**Preset file** では設定をCSVに保存し、別のモーターの入力欄へ読み込めます。CAN IDと通信速度は含みません。
 
 <br clear="right">
 

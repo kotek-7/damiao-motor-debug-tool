@@ -1,15 +1,25 @@
 # 仮想CANで接続する
 
-起動済みのLinux vcanリンクと、同じリンクで要求に応答する機器またはプロセスが必要です。利用できるリンクは `dm-tool interfaces --details` で確認できます。一覧が空なら利用できるリンクはありません。以下の `vcan0` を一覧の名前に置き換えてください。tar.gzから起動する場合は展開先で `./dm-tool` を使います。
+変換基板やモーターがなくても、仮想リンクと付属の模擬モーターで操作を試せます。
 
-応答側として付属の模擬モーターを使う場合は、別の端末で起動します。
+GUIの **Device manager → Create virtual link** で `vcan0` を作ります。端末では次のコマンドで作れます。
 
 ```sh
-dm-tool simulate-vcan vcan0 --distinct-masters
+sudo dm-tool link add-vcan vcan0
 ```
 
-端末に **Ready** が表示されたら、GUIの **CAN devices** で同じリンクを選び、**Connect → Discover** を押します。画面上部で応答した2台のうち調べたい **ESC · Master** を選びます。0台の場合はリンク名と応答側の起動を確認し、**Reconnect and rescan** を押します。
+別の端末で模擬モーターを起動します。
 
-再接続前の通信を保存するには **CAN traffic → Traffic session** で前のセッションを選び、**Filters and export** から書き出します。
+```sh
+dm-tool simulate vcan0 distinct
+```
 
-**Stop periodic transmission** はアプリの周期送信を止めます。**Disable motor** は選択した対象に無効化を要求します。状態を確認するには対象からの応答が必要です。**Disconnect channel** で切断すると、その後の状態は確認できません。模擬モーターは端末で Ctrl+C を押すと終了します。
+`Ready on vcan0` と表示されたら、GUIの **CAN devices** で `vcan0` を選び、**Connect → Discover** を押します。2台のモーターが見つかります。模擬モーターは Ctrl+C で終了します。
+
+| 模擬モーター | 台数 | 内容 |
+|---|---|---|
+| `distinct` | 2 | 速度モード。応答のCAN IDが別々 |
+| `shared` | 2 | 速度モード。応答のCAN IDが同じ |
+| `dm3520` | 1 | 版6620の減速機付きDM3520。MITモードで、状態要求には応答しない |
+
+tar.gzから起動する場合は展開先で `./dm-tool` を使います。リンクは **Device manager** の **Delete** か `sudo dm-tool link delete-vcan vcan0` で削除できます。
