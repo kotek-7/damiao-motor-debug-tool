@@ -1,4 +1,4 @@
-//! Offline inspection and virtual CAN diagnostics for DAMIAO motors.
+//! Configuration and diagnostics of DAMIAO motors over CAN.
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod desktop;
 #[cfg(feature = "gui")]
@@ -8,14 +8,11 @@ mod raw;
 mod simulator;
 use can::{Frame, Id, StandardId};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use dm_motor::{CurrentBandwidth, Motor};
+use dm_motor::{Motor, Register};
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Inspect DAMIAO CAN captures and diagnose virtual CAN devices"
-)]
+#[command(version, about = "Configure, drive and analyze DAMIAO motors over CAN")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -111,29 +108,37 @@ enum Command {
         details: bool,
     },
     #[cfg(target_os = "linux")]
-    /// Run the motor peer on a virtual CAN link.
-    #[command(after_help = "Example: dm-tool simulate-vcan vcan0 --distinct-masters")]
-    SimulateVcan {
-        /// Virtual CAN link name.
+    /// Run a simulated motor on a CAN link.
+    #[command(
+        alias = "simulate-vcan",
+        after_help = "Example: dm-tool simulate vcan0 dm3520"
+    )]
+    Simulate {
+        /// CAN link name.
         name: String,
-        /// Assign separate response IDs to the two simulated motors.
-        #[arg(long)]
-        distinct_masters: bool,
+        #[arg(value_enum, default_value = "shared")]
+        profile: simulator::Profile,
     },
     #[cfg(target_os = "linux")]
-    /// Submit one frame to a virtual CAN link.
-    #[command(after_help = "Example: dm-tool send-vcan vcan0 std 123 classic 2 00FF")]
-    SendVcan {
-        /// Virtual CAN link name.
+    /// Send one frame.
+    #[command(
+        alias = "send-vcan",
+        after_help = "Example: dm-tool send can0 std 123 classic 2 00FF"
+    )]
+    Send {
+        /// CAN link name.
         name: String,
         #[command(flatten)]
         frame: FrameArgs,
     },
     #[cfg(target_os = "linux")]
-    /// Play queued frames on a virtual CAN link.
-    #[command(after_help = "Example: dm-tool queue-vcan vcan0 frames.txt 2 100")]
-    QueueVcan {
-        /// Virtual CAN link name.
+    /// Send the frames listed in a file.
+    #[command(
+        alias = "queue-vcan",
+        after_help = "Example: dm-tool queue can0 frames.txt 2 100"
+    )]
+    Queue {
+        /// CAN link name.
         name: String,
         /// Text file with one frame per line: WIDTH ID KIND LENGTH [BYTES].
         path: String,
@@ -145,10 +150,20 @@ enum Command {
         interval_ms: u64,
     },
     #[cfg(target_os = "linux")]
-    /// Read a hexadecimal register on a virtual CAN link.
-    #[command(after_help = "Example: dm-tool read-vcan vcan0 011 003 0E")]
-    ReadVcan {
-        /// Virtual CAN link name.
+    /// Find motors with the IDs 00 to 7F.
+    #[command(after_help = "Example: dm-tool discover can0")]
+    Discover {
+        /// CAN link name.
+        name: String,
+    },
+    #[cfg(target_os = "linux")]
+    /// Read one register.
+    #[command(
+        alias = "read-vcan",
+        after_help = "Example: dm-tool read can0 01 00 0E"
+    )]
+    Read {
+        /// CAN link name.
         name: String,
         #[command(flatten)]
         motor: MotorArgs,
@@ -157,16 +172,28 @@ enum Command {
         rid: u8,
     },
     #[cfg(target_os = "linux")]
-    /// Set and verify I_BW on a virtual CAN link.
-    #[command(after_help = "Example: dm-tool set-bandwidth-vcan vcan0 011 003 1500")]
-    SetBandwidthVcan {
-        /// Virtual CAN link name.
+    /// Write one register and read it back.
+    #[command(after_help = "Example: dm-tool write can0 01 00 18 1500")]
+    Write {
+        /// CAN link name.
         name: String,
         #[command(flatten)]
         motor: MotorArgs,
-        /// Bandwidth value from 100 to 10000 (decimal).
-        #[arg(value_parser = bandwidth)]
-        input: CurrentBandwidth,
+        /// Register ID (hex).
+        #[arg(value_parser = register_id)]
+        rid: u8,
+        /// New value (decimal).
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+    },
+    #[cfg(target_os = "linux")]
+    /// Store all registers so that they survive a power cycle.
+    #[command(after_help = "Example: dm-tool save can0 01 00")]
+    Save {
+        /// CAN link name.
+        name: String,
+        #[command(flatten)]
+        motor: MotorArgs,
     },
 }
 
@@ -208,11 +235,23 @@ fn id_pair(s: &str) -> Result<Motor, String> {
     })
 }
 
-fn bandwidth(s: &str) -> Result<CurrentBandwidth, String> {
-    s.parse()
-        .ok()
-        .and_then(CurrentBandwidth::new)
-        .ok_or_else(|| "I_BW must be a finite decimal value from 100 to 10000".into())
+fn value_text(rid: u8, raw: [u8; 4]) -> String {
+    let bytes = hex(&raw);
+    match Register::find(rid) {
+        Some(register) => format!("{} {} ({bytes})", register.name, register.text(raw)),
+        None => format!("RID {rid:02X} {bytes}"),
+    }
+}
+
+/// Motors on a virtual link are other processes on this host.
+#[cfg(target_os = "linux")]
+fn controller(name: &str) -> Result<dm_motor::Controller<can::Connection>, String> {
+    let bus = can::Connection::open_name(name).map_err(|e| e.to_string())?;
+    Ok(if bus.interface().virtual_can {
+        dm_motor::Controller::simulated(bus)
+    } else {
+        dm_motor::Controller::new(bus)
+    })
 }
 
 fn capture(rx_id: StandardId, raw: &str) -> Result<Frame, String> {
@@ -272,7 +311,7 @@ fn inspect(command: &Command) -> Result<(), String> {
             Ok(())
         }
         #[cfg(target_os = "linux")]
-        Command::QueueVcan {
+        Command::Queue {
             name,
             path,
             count,
@@ -284,10 +323,10 @@ fn inspect(command: &Command) -> Result<(), String> {
             std::time::Duration::from_millis(*interval_ms),
         ),
         #[cfg(target_os = "linux")]
-        Command::SendVcan { name, frame } => {
+        Command::Send { name, frame } => {
             use can::Channel;
             let frame = frame.frame()?;
-            let mut bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
+            let mut bus = can::Connection::open_name(name).map_err(|e| e.to_string())?;
             bus.send(
                 &frame,
                 std::time::Instant::now() + std::time::Duration::from_millis(200),
@@ -297,46 +336,61 @@ fn inspect(command: &Command) -> Result<(), String> {
             Ok(())
         }
         #[cfg(target_os = "linux")]
-        Command::SimulateVcan {
-            name,
-            distinct_masters,
-        } => simulator::serve(name, *distinct_masters).map_err(|e| e.to_string()),
+        Command::Simulate { name, profile } => {
+            simulator::serve(name, *profile).map_err(|e| e.to_string())
+        }
         #[cfg(target_os = "linux")]
-        Command::SetBandwidthVcan { name, motor, input } => {
-            let (motor, bandwidth) = (motor.motor(), *input);
-            let mut bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
-            let scan =
-                dm_motor::Discovery::scan(&mut bus, true, |_| {}).map_err(|e| e.to_string())?;
-            if !scan.is_unique_target(motor) {
-                return Err("write address is absent or ambiguous".into());
-            }
-            let previous = dm_motor::Controller::simulated(bus)
-                .set_current_bandwidth(
-                    motor,
-                    bandwidth,
-                    std::time::Instant::now() + std::time::Duration::from_millis(600),
-                    |_| {},
-                )
+        Command::Discover { name } => {
+            let mut bus = controller(name)?;
+            let local_peers = bus.channel().interface().virtual_can;
+            let scan = dm_motor::Discovery::scan(bus.channel(), local_peers, |_| {})
                 .map_err(|e| e.to_string())?;
-            println!(
-                "I_BW {} -> {} (readback verified)",
-                f32::from_le_bytes(previous),
-                bandwidth.value()
-            );
+            for c in scan.candidates() {
+                println!(
+                    "ESC {:03X} Master {:03X}{}",
+                    c.motor.esc.as_raw(),
+                    c.motor.master.as_raw(),
+                    if c.conflicting_rate {
+                        " conflicting replies"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            if scan.candidates().is_empty() {
+                return Err("no motor replied".into());
+            }
             Ok(())
         }
         #[cfg(target_os = "linux")]
-        Command::ReadVcan { name, motor, rid } => {
-            let read = motor.motor().read(*rid);
-            let bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
-            let value = dm_motor::Controller::simulated(bus)
-                .read(
-                    read,
-                    std::time::Instant::now() + std::time::Duration::from_millis(200),
-                    |_| {},
-                )
+        Command::Read { name, motor, rid } => {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            let value = controller(name)?
+                .read(motor.motor().read(*rid), deadline, |_| {})
                 .map_err(|e| e.to_string())?;
-            println!("value {}", hex(&value));
+            println!("{}", value_text(*rid, value));
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        Command::Write {
+            name,
+            motor,
+            rid,
+            value,
+        } => {
+            let write = dm_motor::RegisterWrite::parse(*rid, value).map_err(|e| e.to_string())?;
+            controller(name)?
+                .write(motor.motor(), write, |_| {})
+                .map_err(|e| e.to_string())?;
+            println!("{}", value_text(*rid, write.raw()));
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        Command::Save { name, motor } => {
+            controller(name)?
+                .save(motor.motor(), |_| {})
+                .map_err(|e| e.to_string())?;
+            println!("Saved");
             Ok(())
         }
         #[cfg(feature = "gui")]

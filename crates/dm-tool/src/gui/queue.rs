@@ -1,5 +1,4 @@
-use can::{Channel, Frame, TransportError};
-use dm_motor::Traffic;
+use can::{Channel, Frame};
 use eframe::egui;
 use std::sync::{
     Arc,
@@ -55,24 +54,15 @@ impl Playback {
         self.paused = paused;
         self.due = Instant::now();
     }
-    pub fn deadline(&self, limit: Instant) -> Instant {
-        if self.paused {
-            limit
-        } else {
-            limit.min(self.due)
-        }
+    pub fn due(&self) -> Option<Instant> {
+        (!self.paused).then_some(self.due)
     }
-    pub fn tick<C: Channel>(
-        &mut self,
-        bus: &mut C,
-        log: &mut impl FnMut(Traffic),
-    ) -> Result<bool, TransportError> {
+    /// The next frame if it is due. Its row counts as submitted.
+    pub fn take(&mut self) -> Option<Frame> {
         if self.paused || Instant::now() < self.due {
-            return Ok(false);
+            return None;
         }
-        let frame = &self.frames[self.index];
-        bus.send(frame, Instant::now() + Duration::from_millis(200))?;
-        log(Traffic::Submitted(frame.clone()));
+        let frame = self.frames[self.index].clone();
         self.index += 1;
         self.last_row.store(self.index, Ordering::Relaxed);
         if self.index == self.frames.len() {
@@ -80,7 +70,10 @@ impl Playback {
             self.remaining -= 1;
         }
         self.due = Instant::now() + self.interval;
-        Ok(self.remaining == 0)
+        Some(frame)
+    }
+    pub fn finished(&self) -> bool {
+        self.remaining == 0
     }
 }
 pub(super) struct Editor {

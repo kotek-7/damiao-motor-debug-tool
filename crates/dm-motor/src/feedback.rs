@@ -61,3 +61,21 @@ impl Feedback {
         })
     }
 }
+
+/// Names from the DM3520-1EC manual.
+pub fn state_text(state: u8) -> &'static str {
+    match state {
+        0 => "Disabled",
+        1 => "Enabled",
+        5 => "Sensor read error",
+        6 => "Parameter read error",
+        8 => "Overvoltage",
+        9 => "Undervoltage",
+        0xa => "Overcurrent",
+        0xb => "MOS overtemperature",
+        0xc => "Winding overtemperature",
+        0xd => "Communication lost",
+        0xe => "Overload",
+        _ => "Unknown state",
+    }
+}

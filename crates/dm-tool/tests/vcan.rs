@@ -14,7 +14,7 @@ impl Drop for Peer {
 }
 
 #[test]
-#[ignore = "requires two existing UP vcan links; simulator accepts virtual interfaces only"]
+#[ignore = "requires two existing UP vcan links"]
 fn separate_motor_process_and_isolated_reader() {
     let a = env::var("DM_VCAN_A").unwrap();
     let b = env::var("DM_VCAN_B").unwrap();
@@ -22,7 +22,7 @@ fn separate_motor_process_and_isolated_reader() {
     let bin = env!("CARGO_BIN_EXE_dm-tool");
     let mut peer = Peer(
         Command::new(bin)
-            .args(["simulate-vcan", &a])
+            .args(["simulate", &a])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -32,26 +32,26 @@ fn separate_motor_process_and_isolated_reader() {
         .read_line(&mut ready)
         .unwrap();
     assert_eq!(ready.trim(), format!("Ready on {a}"));
-    for (esc, expected) in [("01", "64656D6F"), ("11", "74657374")] {
+    for (esc, expected) in [("01", "demo (64656D6F)"), ("11", "test (74657374)")] {
         let read = Command::new(bin)
-            .args(["read-vcan", &a, esc, "2", "E"])
+            .args(["read", &a, esc, "2", "E"])
             .output()
             .unwrap();
         assert!(read.status.success(), "{:?}", read.stderr);
         assert_eq!(
             String::from_utf8(read.stdout).unwrap(),
-            format!("value {expected}\n")
+            format!("sw_ver {expected}\n")
         );
     }
     let changed = Command::new(bin)
-        .args(["set-bandwidth-vcan", &a, "01", "02", "2000"])
+        .args(["write", &a, "01", "02", "18", "2000"])
         .output()
         .unwrap();
     assert!(changed.status.success(), "{:?}", changed.stderr);
-    assert_eq!(changed.stdout, b"I_BW 1000 -> 2000 (readback verified)\n");
+    assert_eq!(changed.stdout, b"I_BW 2000 (0000FA44)\n");
     for (esc, expected) in [("01", 2000f32), ("11", 1200f32)] {
         let read = Command::new(bin)
-            .args(["read-vcan", &a, esc, "2", "18"])
+            .args(["read", &a, esc, "2", "18"])
             .output()
             .unwrap();
         assert!(read.status.success());
@@ -62,7 +62,7 @@ fn separate_motor_process_and_isolated_reader() {
             .collect();
         assert_eq!(
             String::from_utf8(read.stdout).unwrap(),
-            format!("value {hex}\n")
+            format!("I_BW {expected} ({hex})\n")
         );
     }
     for (bus, esc, master, rid) in [
@@ -72,7 +72,7 @@ fn separate_motor_process_and_isolated_reader() {
         (&a, "01", "2", "FF"),
     ] {
         let read = Command::new(bin)
-            .args(["read-vcan", bus, esc, master, rid])
+            .args(["read", bus, esc, master, rid])
             .output()
             .unwrap();
         assert!(!read.status.success());
@@ -87,7 +87,7 @@ fn raw_cli_submits_one_padded_frame() {
     use can::{Channel, Connection, ExtendedId, Frame};
     use std::time::{Duration, Instant};
     let a = env::var("DM_VCAN_A").unwrap();
-    let mut monitor = Connection::open_virtual(&a).unwrap();
+    let mut monitor = Connection::open_name(&a).unwrap();
     let bin = env!("CARGO_BIN_EXE_dm-tool");
     for (length, kind) in [
         (0, "classic"),
@@ -98,7 +98,7 @@ fn raw_cli_submits_one_padded_frame() {
     ] {
         let bytes = if length > 8 { "A5" } else { "" };
         let args = [
-            "send-vcan",
+            "send",
             &a,
             "ext",
             "1fffffff",
@@ -136,11 +136,11 @@ fn queue_validates_before_send_and_preserves_order() {
     use can::{Channel, Connection};
     use std::time::{Duration, Instant};
     let a = env::var("DM_VCAN_A").unwrap();
-    let mut monitor = Connection::open_virtual(&a).unwrap();
+    let mut monitor = Connection::open_name(&a).unwrap();
     let path = env::temp_dir().join(format!("dm-queue-{}.txt", std::process::id()));
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_dm-tool"))
-            .args(["queue-vcan", &a, path.to_str().unwrap(), "2", "1"])
+            .args(["queue", &a, path.to_str().unwrap(), "2", "1"])
             .output()
             .unwrap()
     };
@@ -165,10 +165,10 @@ fn queue_validates_before_send_and_preserves_order() {
     }
     assert!(monitor.try_receive().unwrap().is_none());
     let b = env::var("DM_VCAN_B").unwrap();
-    let mut classic = Connection::open_virtual(&b).unwrap();
+    let mut classic = Connection::open_name(&b).unwrap();
     std::fs::write(&path, "std 42 classic 1 FF\nstd 42 fd 12").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_dm-tool"))
-        .args(["queue-vcan", &b, path.to_str().unwrap(), "1", "1"])
+        .args(["queue", &b, path.to_str().unwrap(), "1", "1"])
         .output()
         .unwrap();
     assert!(!out.status.success());

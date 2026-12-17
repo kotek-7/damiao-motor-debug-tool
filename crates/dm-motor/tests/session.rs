@@ -63,50 +63,37 @@ fn controller_records_echo_other_target_and_wrong_rid_but_only_accepts_the_bus_r
     assert_eq!(log.len(), 6);
 }
 #[test]
-fn timeout_quarantines_only_the_unresolved_key_and_logs_late_data() {
+fn a_timed_out_read_can_be_repeated() {
     let m = motor(1, 2);
     let mut controller = Controller::simulated(Script {
         frames: [
             Err(TransportError::Timeout),
             Ok(reply(m, 14, 9, Origin::LocalPeer)),
-            Ok(reply(m, 13, 4, Origin::LocalPeer)),
         ]
         .into(),
     });
     assert!(matches!(
         controller.read(m.read(14), limit(), |_| {}),
-        Err(ReadError::Transport(TransportError::Timeout))
+        Err(ReadError(TransportError::Timeout))
     ));
-    assert!(matches!(
-        controller.read(m.read(14), limit(), |_| panic!("retried an unresolved key")),
-        Err(ReadError::UnresolvedPreviousRead)
-    ));
-    let mut count = 0;
     assert_eq!(
-        controller
-            .read(m.read(13), limit(), |_| count += 1)
-            .unwrap(),
-        [4, 0, 0, 0]
+        controller.read(m.read(14), limit(), |_| {}).unwrap(),
+        [9, 0, 0, 0]
     );
-    assert_eq!(count, 3);
 }
 #[test]
-fn disconnect_invalidates_session_and_expired_request_emits_nothing() {
+fn an_expired_request_emits_nothing_and_a_disconnect_is_reported() {
     let m = motor(0, 0);
     let mut controller = Controller::new(Script {
         frames: [Err(TransportError::Disconnected)].into(),
     });
     assert!(matches!(
         controller.read(m.read(14), Instant::now(), |_| panic!()),
-        Err(ReadError::Transport(TransportError::Timeout))
+        Err(ReadError(TransportError::Timeout))
     ));
     assert!(matches!(
         controller.read(m.read(14), limit(), |_| {}),
-        Err(ReadError::Transport(TransportError::Disconnected))
-    ));
-    assert!(matches!(
-        controller.read(m.read(13), limit(), |_| panic!()),
-        Err(ReadError::Transport(TransportError::Disconnected))
+        Err(ReadError(TransportError::Disconnected))
     ));
 }
 #[test]
@@ -128,12 +115,6 @@ fn scan_bounds_duplicates_collisions_and_conflicting_rate() {
         scan.observe(&reply(motor(esc, master), rid, rate, Origin::Bus).frame);
     }
     assert_eq!(scan.candidates().len(), 2);
-    assert!(!scan.is_unique_target(motor(17, 2)));
-    assert!(!scan.is_unique_target(motor(17, 3)));
-    let mut clean = Discovery::default();
-    clean.observe(&reply(motor(17, 2), 35, 1, Origin::Bus).frame);
-    assert!(clean.is_unique_target(motor(17, 2)));
-    assert!(!clean.is_unique_target(motor(17, 3)));
     assert!(scan.candidates()[0].conflicting_rate);
     assert_eq!(scan.candidates()[1].motor, motor(17, 3));
 }

@@ -39,10 +39,18 @@ impl RegisterRead {
     }
 }
 
+mod batch;
+pub use batch::{BatchRow, RowResult, WriteError};
+mod control;
+pub use control::{Action, Limits, Mode, Setpoint};
 mod controller;
 pub use controller::{Controller, ReadError, Traffic};
 mod discovery;
 pub use discovery::{Candidate, Discovery};
+mod feedback;
+pub use feedback::{Feedback, FeedbackError, state_text};
+mod registers;
+pub use registers::{InvalidValue, Kind, REGISTERS, Register, RegisterWrite};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Motor {
@@ -59,16 +67,3 @@ impl Motor {
         }
     }
 }
-
-mod bandwidth;
-pub use bandwidth::{CurrentBandwidth, VerificationError};
-
-mod feedback;
-pub use feedback::{Feedback, FeedbackError};
-
-mod batch;
-pub use batch::{
-    BULK_RIDS, BatchRow, DuplicateRegister, GainEdit, RowResult, register_name, register_text,
-};
-mod control;
-pub use control::FeedbackRequest;

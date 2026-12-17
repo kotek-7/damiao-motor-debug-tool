@@ -8,6 +8,11 @@ pub enum TransportError {
     Timeout,
     #[error("CAN interface disconnected or down")]
     Disconnected,
+    /// No other node acknowledges the queued frames.
+    #[error("CAN frames are not acknowledged; check motor power, wiring and bit rate")]
+    Unacknowledged,
+    #[error("CAN controller is bus-off; restart the link")]
+    BusOff,
     #[error("{0}")]
     Unsupported(&'static str),
     #[error(transparent)]

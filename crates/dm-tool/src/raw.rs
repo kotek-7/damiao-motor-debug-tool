@@ -96,7 +96,7 @@ pub fn send_queue(name: &str, path: &str, count: u32, interval: Duration) -> Res
     use can::Channel;
     use std::time::Instant;
     let frames = queue(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
-    let mut bus = can::Connection::open_virtual(name).map_err(|e| e.to_string())?;
+    let mut bus = can::Connection::open_name(name).map_err(|e| e.to_string())?;
     for (i, frame) in frames.iter().enumerate() {
         bus.validate_transmit(frame)
             .map_err(|e| format!("row {}: {e}", i + 1))?;

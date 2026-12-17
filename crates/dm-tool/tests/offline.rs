@@ -69,5 +69,5 @@ fn help_matches_the_installed_features_and_subcommand() {
     );
     let feedback = help(&["feedback", "--help"]);
     assert!(feedback.contains("ESC_ID:MASTER_ID"));
-    assert!(!feedback.contains("queue-vcan"));
+    assert!(!feedback.contains("queue"));
 }

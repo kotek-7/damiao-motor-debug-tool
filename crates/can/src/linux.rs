@@ -2,7 +2,8 @@ use crate::{Channel, Format, Frame, Origin, Reception, TransportError};
 use nix::{
     errno::Errno,
     libc,
-    poll::{PollFd, PollFlags, poll},
+    poll::{PollFd, PollFlags, ppoll},
+    sys::time::TimeSpec,
 };
 use serde::Deserialize;
 use socketcan::{
@@ -13,7 +14,7 @@ use std::{
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd},
     process::Command,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +96,14 @@ pub struct Connection {
     interface: Interface,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("bus-off")]
+struct BusOff;
+
 fn io_error(e: io::Error) -> TransportError {
+    if e.get_ref().is_some_and(|inner| inner.is::<BusOff>()) {
+        return TransportError::BusOff;
+    }
     match e.raw_os_error().map(Errno::from_raw) {
         Some(Errno::ENODEV | Errno::ENETDOWN | Errno::ENXIO | Errno::ENETUNREACH) => {
             TransportError::Disconnected
@@ -105,13 +113,11 @@ fn io_error(e: io::Error) -> TransportError {
 }
 
 impl Connection {
-    /// Resolve by kernel link kind. Interface names alone do not establish
-    /// whether sending on a link would reach physical hardware.
-    pub fn open_virtual(name: &str) -> Result<Self, TransportError> {
+    pub fn open_name(name: &str) -> Result<Self, TransportError> {
         let link = interfaces()?
             .into_iter()
-            .find(|i| i.name == name && i.virtual_can)
-            .ok_or(TransportError::Unsupported("select an existing vcan link"))?;
+            .find(|i| i.name == name)
+            .ok_or(TransportError::Disconnected)?;
         Self::open(&link)
     }
 
@@ -152,6 +158,7 @@ impl Connection {
 fn configure<S: Socket + SocketOptions>(s: S) -> Result<S, TransportError> {
     s.set_nonblocking(true)?;
     s.set_recv_own_msgs(true)?;
+    s.set_error_filter(libc::CAN_ERR_BUSOFF)?;
     Ok(s)
 }
 
@@ -161,27 +168,34 @@ fn wait_io<T>(
     deadline: Instant,
     mut operation: impl FnMut() -> io::Result<T>,
 ) -> Result<T, TransportError> {
+    let mut queue_full = false;
+    let expired = |queue_full| {
+        if queue_full {
+            TransportError::Unacknowledged
+        } else {
+            TransportError::Timeout
+        }
+    };
     loop {
         let remaining = deadline
             .checked_duration_since(Instant::now())
-            .ok_or(TransportError::Timeout)?;
-        let millis = remaining
-            .as_nanos()
-            .div_ceil(1_000_000)
-            .min(i32::MAX as u128) as i32;
+            .ok_or_else(|| expired(queue_full))?;
         let mut fds = [PollFd::new(fd, events)];
-        match poll(
-            &mut fds,
-            nix::poll::PollTimeout::try_from(millis).expect("nonnegative bounded timeout"),
-        ) {
+        match ppoll(&mut fds, Some(TimeSpec::from_duration(remaining)), None) {
             Ok(0) | Err(Errno::EINTR) => continue,
             Err(e) => return Err(io_error(e.into())),
             _ => {}
         }
         if Instant::now() >= deadline {
-            return Err(TransportError::Timeout);
+            return Err(expired(queue_full));
         }
         match operation() {
+            // pollが見るのはソケットの空きだけで、リンクの送信待ちが
+            // 満杯でも書き込み可能と報告される。
+            Err(e) if e.raw_os_error() == Some(Errno::ENOBUFS as i32) => {
+                queue_full = true;
+                std::thread::sleep(Duration::from_millis(1).min(remaining));
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -228,7 +242,7 @@ fn decode(raw: CanAnyFrame) -> io::Result<Frame> {
         CanAnyFrame::Normal(f) => Frame::classic(f.id(), f.data()),
         CanAnyFrame::Remote(f) => Frame::remote(f.id(), f.dlc()),
         CanAnyFrame::Fd(f) => Frame::fd(f.id(), f.data(), f.is_brs(), f.is_esi()),
-        CanAnyFrame::Error(_) => return Err(io::Error::other("CAN error frame")),
+        CanAnyFrame::Error(_) => return Err(io::Error::other(BusOff)),
     }
     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }

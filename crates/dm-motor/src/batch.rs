@@ -1,95 +1,43 @@
-//! Legacy bulk register order and DM3520 gain edits. A row records only what
-//! its own reply established; missing optional registers do not imply success.
-use crate::{Controller, CurrentBandwidth, Motor, ReadError, Traffic, VerificationError};
-use can::{Channel, TransportError};
+//! Register transfers. A row records only what its own reply established.
+use crate::{Controller, Kind, Motor, REGISTERS, ReadError, RegisterWrite, Traffic};
+use can::{Channel, StandardId, TransportError};
 use std::{
+    error::Error,
     fmt,
     time::{Duration, Instant},
 };
 
-pub const BULK_RIDS: [u8; 39] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 39, 40,
-];
-const NAMES: [&str; 39] = [
-    "UV_Value",
-    "KT_Value",
-    "OT_Value",
-    "OC_Value",
-    "ACC",
-    "DEC",
-    "MAX_SPD",
-    "MST_ID",
-    "ESC_ID",
-    "TIMEOUT",
-    "CTRL_MODE",
-    "Damp",
-    "Inertia",
-    "hw_ver",
-    "sw_ver",
-    "SN",
-    "NPP",
-    "Rs",
-    "Ls",
-    "Flux",
-    "Gr",
-    "PMAX",
-    "VMAX",
-    "TMAX",
-    "I_BW",
-    "KP_ASR",
-    "KI_ASR",
-    "KP_APR",
-    "KI_APR",
-    "OV_Value",
-    "GREF",
-    "Deta",
-    "V_BW",
-    "IQ_c1",
-    "VL_c1",
-    "can_br",
-    "sub_ver",
-    "KP_MAX",
-    "KD_MAX",
-];
+const REPLY: Duration = Duration::from_millis(200);
+const SAVE: Duration = Duration::from_secs(1);
 
-pub fn register_name(rid: u8) -> Option<&'static str> {
-    BULK_RIDS.iter().position(|v| *v == rid).map(|i| NAMES[i])
+#[derive(Debug)]
+pub enum WriteError {
+    Write(ReadError),
+    EchoMismatch([u8; 4]),
+    Readback(ReadError),
+    ReadbackMismatch([u8; 4]),
 }
-pub fn register_text(rid: u8, raw: [u8; 4]) -> String {
-    match rid {
-        14 if raw.iter().all(u8::is_ascii_graphic) => {
-            format!("{} (ASCII)", String::from_utf8_lossy(&raw))
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Write(e) => write!(f, "write unconfirmed: {e}"),
+            Self::EchoMismatch(v) => write!(f, "write echo differs: {v:02X?}"),
+            Self::Readback(e) => write!(f, "write acknowledged, readback failed: {e}"),
+            Self::ReadbackMismatch(v) => {
+                write!(f, "write acknowledged, readback differs: {v:02X?}")
+            }
         }
-        7..=10 | 13..=16 | 35 | 36 => u32::from_le_bytes(raw).to_string(),
-        _ => f32::from_le_bytes(raw).to_string(),
     }
 }
-#[derive(Clone, Copy, Debug)]
-pub struct GainEdit {
-    rid: u8,
-    value: f32,
-}
-impl GainEdit {
-    pub fn new(rid: u8, value: f32) -> Option<Self> {
-        let valid = match rid {
-            24 => CurrentBandwidth::new(value).is_some(),
-            25..=28 => value.is_finite() && value >= 0.,
-            _ => false,
-        };
-        valid.then_some(Self { rid, value })
-    }
-    pub fn rid(self) -> u8 {
-        self.rid
-    }
-    pub fn value(self) -> f32 {
-        self.value
-    }
-}
+impl Error for WriteError {}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum RowResult {
     Read([u8; 4]),
-    Verified { previous: [u8; 4], value: [u8; 4] },
+    /// The reply and a later readback both carry the written value.
+    Verified([u8; 4]),
+    /// The motor acknowledged a bit rate it now uses instead of this link's.
+    Acknowledged([u8; 4]),
     InvalidFloat([u8; 4]),
     Failed(String),
     Skipped,
@@ -108,117 +56,119 @@ impl<C: Channel> Controller<C> {
         mut trace: impl FnMut(Traffic),
     ) -> Vec<BatchRow> {
         let mut interrupted = false;
-        BULK_RIDS
-            .into_iter()
-            .map(|rid| {
+        REGISTERS
+            .iter()
+            .map(|register| {
                 interrupted |= stop();
                 let result = if interrupted {
                     RowResult::Skipped
                 } else {
-                    match self.read(
-                        m.read(rid),
-                        Instant::now() + Duration::from_millis(200),
-                        &mut trace,
-                    ) {
-                        Ok(bytes)
-                            if !matches!(rid,7..=10|13..=16|35|36)
-                                && !f32::from_le_bytes(bytes).is_finite() =>
+                    match self.read(m.read(register.rid), Instant::now() + REPLY, &mut trace) {
+                        Ok(raw)
+                            if register.kind == Kind::F32
+                                && !f32::from_le_bytes(raw).is_finite() =>
                         {
-                            RowResult::InvalidFloat(bytes)
+                            RowResult::InvalidFloat(raw)
                         }
-                        Ok(bytes) => RowResult::Read(bytes),
+                        Ok(raw) => RowResult::Read(raw),
                         Err(e) => {
-                            interrupted =
-                                matches!(e, ReadError::Transport(TransportError::Disconnected));
-                            RowResult::Failed(e.to_string())
-                        }
-                    }
-                };
-                BatchRow { rid, result }
-            })
-            .collect()
-    }
-
-    pub fn write_batch(
-        &mut self,
-        m: Motor,
-        edits: &[GainEdit],
-        mut stop: impl FnMut() -> bool,
-        mut trace: impl FnMut(Traffic),
-    ) -> Result<Vec<BatchRow>, DuplicateRegister> {
-        if let Some(e) = edits
-            .iter()
-            .enumerate()
-            .find(|(i, e)| edits[..*i].iter().any(|a| a.rid == e.rid))
-        {
-            return Err(DuplicateRegister(e.1.rid));
-        }
-        let mut interrupted = false;
-        Ok(edits
-            .iter()
-            .map(|&edit| {
-                interrupted |= stop();
-                let result = if interrupted {
-                    RowResult::Skipped
-                } else {
-                    match self.verify_gain(
-                        m,
-                        edit,
-                        Instant::now() + Duration::from_millis(600),
-                        &mut trace,
-                    ) {
-                        Ok(previous) => RowResult::Verified {
-                            previous,
-                            value: edit.value.to_le_bytes(),
-                        },
-                        Err(e) => {
-                            interrupted = true;
+                            interrupted = e.ends_session();
                             RowResult::Failed(e.to_string())
                         }
                     }
                 };
                 BatchRow {
-                    rid: edit.rid,
+                    rid: register.rid,
                     result,
                 }
             })
-            .collect())
+            .collect()
     }
-    pub(crate) fn verify_gain(
+
+    /// Write every value. Returns the motor with the IDs it answers on after
+    /// MST_ID or ESC_ID changed.
+    pub fn write_batch(
+        &mut self,
+        mut m: Motor,
+        writes: &[RegisterWrite],
+        mut stop: impl FnMut() -> bool,
+        mut trace: impl FnMut(Traffic),
+    ) -> (Motor, Vec<BatchRow>) {
+        let mut interrupted = false;
+        let rows = writes
+            .iter()
+            .map(|&write| {
+                interrupted |= stop();
+                let result = if interrupted {
+                    RowResult::Skipped
+                } else {
+                    match self.write(m, write, &mut trace) {
+                        Ok(changed) => {
+                            m = changed;
+                            if write.rid == 35 {
+                                RowResult::Acknowledged(write.raw)
+                            } else {
+                                RowResult::Verified(write.raw)
+                            }
+                        }
+                        Err(e) => {
+                            interrupted = matches!(&e, WriteError::Write(e) | WriteError::Readback(e) if e.ends_session());
+                            RowResult::Failed(e.to_string())
+                        }
+                    }
+                };
+                BatchRow {
+                    rid: write.rid,
+                    result,
+                }
+            })
+            .collect();
+        (m, rows)
+    }
+
+    /// Check the 55 reply, then compare a fresh 33 reply byte for byte. The
+    /// value is volatile until `save`.
+    pub fn write(
         &mut self,
         m: Motor,
-        edit: GainEdit,
-        deadline: Instant,
+        write: RegisterWrite,
         mut trace: impl FnMut(Traffic),
-    ) -> Result<[u8; 4], VerificationError> {
-        let reg = m.read(edit.rid);
-        let old = self
-            .read(reg, deadline, &mut trace)
-            .map_err(VerificationError::BeforeWrite)?;
-        if GainEdit::new(edit.rid, f32::from_le_bytes(old)).is_none() {
-            return Err(VerificationError::InvalidCurrent(old));
-        }
-        let bytes = edit.value.to_le_bytes();
+    ) -> Result<Motor, WriteError> {
+        let id = StandardId::new(u16::from_le_bytes([write.raw[0], write.raw[1]]));
+        let after = match (write.rid, id) {
+            (7, Some(master)) => Motor { master, ..m },
+            (8, Some(esc)) => Motor { esc, ..m },
+            _ => m,
+        };
         let echo = self
-            .exchange(reg, 0x55, bytes, deadline, &mut trace)
-            .map_err(VerificationError::Write)?;
-        if echo != bytes {
-            return Err(VerificationError::EchoMismatch(echo));
+            .write_raw(m, after, write, Instant::now() + REPLY, &mut trace)
+            .map_err(WriteError::Write)?;
+        if echo != write.raw {
+            return Err(WriteError::EchoMismatch(echo));
+        }
+        if write.rid == 35 {
+            return Ok(after);
         }
         let actual = self
-            .read(reg, deadline, trace)
-            .map_err(VerificationError::Readback)?;
-        if actual != bytes {
-            return Err(VerificationError::ReadbackMismatch(actual));
+            .read(after.read(write.rid), Instant::now() + REPLY, trace)
+            .map_err(WriteError::Readback)?;
+        if actual != write.raw {
+            return Err(WriteError::ReadbackMismatch(actual));
         }
-        Ok(old)
+        Ok(after)
+    }
+
+    /// Store all parameters in flash. The manual requires a disabled motor.
+    pub fn save(&mut self, m: Motor, trace: impl FnMut(Traffic)) -> Result<(), ReadError> {
+        self.save_until(m, Instant::now() + SAVE, trace)
     }
 }
-#[derive(Debug)]
-pub struct DuplicateRegister(pub u8);
-impl fmt::Display for DuplicateRegister {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "duplicate RID {:02X}", self.0)
+
+impl ReadError {
+    fn ends_session(&self) -> bool {
+        !matches!(
+            self.0,
+            TransportError::Timeout | TransportError::Unsupported(_)
+        )
     }
 }
-impl std::error::Error for DuplicateRegister {}

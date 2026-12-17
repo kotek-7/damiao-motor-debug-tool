@@ -1,25 +1,27 @@
 mod analyzer;
 mod appearance;
-mod batch;
-mod periodic;
+mod drive;
 mod queue;
+mod registers;
 mod waveform;
 mod worker;
 
 use can::{Id, Origin};
-use dm_motor::{Candidate, CurrentBandwidth, Motor, Traffic};
+use dm_motor::{Action, Candidate, Motor, Traffic, state_text};
 use eframe::egui::{self, ScrollArea};
 use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
-use worker::{Command, Record, ResultEvent, Worker};
+use worker::{Command, Link, Record, ResultEvent, Transmit, Worker};
 
-pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
+use crate::simulator::Profile;
+
+pub(super) fn launch(interface: Option<String>) -> Result<(), String> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon.png"))
         .map_err(|e| e.to_string())?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("damiao-motor-debug-tool")
             .with_icon(icon)
-            .with_inner_size([720.0, 680.0]),
+            .with_inner_size([1160.0, 800.0]),
         // 窓の寸法は倍率の復元前に適用され、拡大時は起動のたびに縮む。
         persist_window: false,
         ..Default::default()
@@ -30,7 +32,7 @@ pub(super) fn launch(vcan: Option<String>) -> Result<(), String> {
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.global_style_mut(appearance::configure);
-            let mut app = App::new(Source::from_arg(vcan));
+            let mut app = App::new(Source::from_arg(interface));
             app.refresh_devices();
             let saved = cc
                 .storage
@@ -99,32 +101,33 @@ impl Source {
         }
     }
 }
+struct Device {
+    name: String,
+    index: u32,
+    up: bool,
+    label: String,
+}
 struct App {
     zoom: f32,
     source: Source,
     page: Page,
     captured_channel: String,
-    devices: Vec<(String, u32, bool, String)>,
+    devices: Vec<Device>,
     worker: Option<Worker>,
     status: String,
     connected: bool,
     busy: bool,
-    batches: HashMap<Motor, batch::BatchPanel>,
+    panels: HashMap<Motor, registers::Panel>,
+    drives: HashMap<Motor, drive::Drive>,
     waveform: waveform::Waveform,
     streaming: bool,
-    distinct: bool,
+    profile: Profile,
     queue: queue::Editor,
     queue_active: bool,
     queue_paused: bool,
-    raw_session: bool,
     batch_active: bool,
-    scan_on_connect: bool,
-    scanned: bool,
     candidates: Vec<Candidate>,
     selected: Option<Motor>,
-    rid: u8,
-    edit: String,
-    value: Option<(Motor, u8, [u8; 4])>,
     archives: Vec<(String, analyzer::Analyzer, usize)>,
     archive_view: Option<usize>,
     history: analyzer::Analyzer,
@@ -143,53 +146,52 @@ impl App {
             status: "Disconnected".into(),
             connected: false,
             busy: false,
-            batches: HashMap::new(),
+            panels: HashMap::new(),
+            drives: HashMap::new(),
             waveform: Default::default(),
             streaming: false,
-            distinct: false,
+            profile: Profile::Dm3520,
             queue: Default::default(),
             queue_active: false,
             queue_paused: false,
-            raw_session: false,
             batch_active: false,
-            scan_on_connect: false,
-            scanned: false,
             candidates: vec![],
             selected: None,
-            rid: 14,
-            edit: String::new(),
-            value: None,
             archives: Vec::new(),
             archive_view: None,
             history: Default::default(),
             dropped: 0,
         }
     }
+    fn source_index(&self) -> Option<u32> {
+        let name = self.source.channel();
+        let device = self.devices.iter().find(|d| d.name == name)?;
+        Some(device.index)
+    }
     fn refresh_devices(&mut self) {
         #[cfg(target_os = "linux")]
         match can::interfaces() {
             Ok(links) => {
-                let selected_index = self
-                    .devices
-                    .iter()
-                    .find(|(name, _, _, _)| name == self.source.channel())
-                    .map(|(_, index, _, _)| *index);
+                let selected_index = self.source_index();
                 self.devices = links
                     .into_iter()
                     .map(|i| {
-                        let label = if !i.up {
-                            format!("{} (down)", i.name)
-                        } else if !i.virtual_can {
-                            format!("{} (physical CAN, listing only)", i.name)
-                        } else {
-                            i.name.clone()
+                        let label = match i.bitrate {
+                            _ if !i.up => format!("{} (down)", i.name),
+                            Some(rate) => format!("{} · {} kbps", i.name, rate / 1000),
+                            None => i.name.clone(),
                         };
-                        (i.name, i.index, i.virtual_can && i.up, label)
+                        Device {
+                            name: i.name,
+                            index: i.index,
+                            up: i.up,
+                            label,
+                        }
                     })
                     .collect();
                 if let Source::Interface(n) = &self.source
-                    && !self.devices.iter().any(|(name, index, enabled, _)| {
-                        name == n && *enabled && selected_index.is_none_or(|old| old == *index)
+                    && !self.devices.iter().any(|d| {
+                        d.name == *n && d.up && selected_index.is_none_or(|old| old == d.index)
                     })
                 {
                     self.source = Source::Interface(String::new());
@@ -209,7 +211,7 @@ impl App {
             return;
         }
         let display = (self.zoom, self.waveform.visible);
-        let distinct = self.distinct;
+        let profile = self.profile;
         let devices = std::mem::take(&mut self.devices);
         let mut archives = std::mem::take(&mut self.archives);
         if !self.captured_channel.is_empty() {
@@ -223,18 +225,16 @@ impl App {
         self.archives = archives;
         self.devices = devices;
         (self.zoom, self.waveform.visible) = display;
-        self.distinct = distinct;
+        self.profile = profile;
         self.captured_channel = self.source.channel().to_owned();
         let link = match &self.source {
-            Source::Interface(name) => Some(name.clone()),
-            Source::Simulation => None,
+            Source::Interface(name) => Link::Interface {
+                name: name.clone(),
+                index: self.source_index(),
+            },
+            Source::Simulation => Link::Simulator(self.profile),
         };
-        let index = self
-            .devices
-            .iter()
-            .find(|(n, _, _, _)| Some(n) == link.as_ref())
-            .map(|(_, index, _, _)| *index);
-        self.worker = Some(Worker::open(link, self.distinct, index));
+        self.worker = Some(Worker::open(link));
         self.status = "Connecting".into();
     }
     fn close(&mut self, message: String) {
@@ -254,15 +254,15 @@ impl App {
         self.page = Page::Traffic;
         self.status = format!("{message} · current motor state unknown");
         if let Some(motor) = self.selected
-            && let Some((time, state)) = self.waveform.last_state(motor)
+            && let Some((time, feedback)) = self.waveform.last(motor)
         {
             self.status.push_str(&format!(
-                " · last observed ESC {:03X} state {state:X} at {:.3} s",
+                " · last observed ESC {:03X} {} at {:.3} s",
                 motor.esc.as_raw(),
+                state_text(feedback.state),
                 time.as_secs_f64()
             ));
         }
-        self.value = None;
         self.batch_active = false;
         self.streaming = false;
         self.candidates.clear();
@@ -279,83 +279,122 @@ impl App {
             self.history.push(record);
         }
         let mut closed = None;
-        let mut scan = false;
+        let mut renamed = None;
+        let mut selected = false;
         while let Ok(result) = worker.results.try_recv() {
-            self.busy = false;
             match result {
-                ResultEvent::Streaming(active, status) => {
+                ResultEvent::Periodic(active, status) => {
                     self.streaming = active;
                     self.status = status;
                 }
                 ResultEvent::Queue(active, paused, status) => {
                     self.queue_active = active;
-                    self.raw_session |= active;
                     self.queue_paused = paused;
                     self.status = status;
                 }
                 ResultEvent::Connected => {
                     self.connected = true;
                     self.status = "Connected".into();
-                    scan = std::mem::take(&mut self.scan_on_connect);
                 }
                 ResultEvent::Found(c) => {
-                    self.page = Page::Registers;
+                    self.busy = false;
                     self.status = if c.is_empty() {
-                        "No replies. Check the peer on this vcan interface, then rescan.".into()
+                        "No replies. Check motor power, wiring and bit rate, then discover again."
+                            .into()
                     } else {
                         format!("Discovery complete: {} candidates", c.len())
                     };
-                    self.selected = c.iter().find(|c| !c.conflicting_rate).map(|c| c.motor);
+                    let usable = || c.iter().filter(|c| !c.conflicting_rate).map(|c| c.motor);
+                    self.selected = usable()
+                        .find(|m| Some(*m) == self.selected)
+                        .or_else(|| usable().next());
                     self.candidates = c;
-                    self.scanned = true;
-                }
-                ResultEvent::Value(m, r, v) => {
-                    self.value = Some((m, r, v));
-                    if let Some(batch) = self.batches.get_mut(&m) {
-                        batch.update(r, v);
+                    selected = self.selected.is_some();
+                    if selected && self.page != Page::Drive {
+                        self.page = Page::Registers;
                     }
-                    if r == CurrentBandwidth::RID {
-                        self.edit = f32::from_le_bytes(v).to_string();
-                    }
-                    self.status = "Read complete".into();
                 }
-                ResultEvent::Verified(m, previous, bandwidth) => {
-                    let raw = bandwidth.value().to_le_bytes();
-                    self.value = Some((m, CurrentBandwidth::RID, raw));
-                    if let Some(batch) = self.batches.get_mut(&m) {
-                        batch.update(CurrentBandwidth::RID, raw);
-                    }
-                    self.status = format!(
-                        "I_BW {} → {} · readback verified",
-                        f32::from_le_bytes(previous),
-                        bandwidth.value()
-                    );
-                }
-                ResultEvent::Batch(m, rows) => {
+                ResultEvent::Batch { motor, now, rows } => {
+                    self.busy = false;
                     self.batch_active = false;
-                    self.waveform.register_limits(m, &rows);
-                    self.status = self.batches.entry(m).or_default().finish(m, rows);
+                    let panel = self.panels.entry(motor).or_default();
+                    self.status = panel.finish(now, rows);
+                    if let Some(limits) = panel.limits() {
+                        self.waveform.set_limits(now, limits);
+                    }
+                    if now != motor {
+                        renamed = Some((motor, now));
+                    }
+                }
+                ResultEvent::Saved(motor) => {
+                    self.busy = false;
+                    self.status = format!("ESC {:03X} parameters saved", motor.esc.as_raw());
                 }
                 ResultEvent::Failed(message) => {
+                    self.busy = false;
                     self.batch_active = false;
                     self.status = format!("Failed: {message}");
                 }
+                ResultEvent::Unsent(message) => self.status = format!("Failed: {message}"),
                 ResultEvent::Closed(message) => closed = Some(message),
             }
         }
+        if let Some((from, to)) = renamed {
+            self.rename(from, to);
+        }
         if let Some(reason) = closed {
             self.close(format!("Disconnected: {reason}"));
-        } else if scan {
-            self.submit(Command::Discover, "Rescanning IDs 00–7F");
+        } else if selected {
+            self.read_unknown_target();
         }
     }
-    fn submit(&mut self, command: Command, status: &str) {
-        if let Some(worker) = &self.worker
-            && worker.commands.try_send(command).is_ok()
+    /// Follow a motor whose ESC_ID or MST_ID was rewritten.
+    fn rename(&mut self, from: Motor, to: Motor) {
+        for c in self.candidates.iter_mut().filter(|c| c.motor == from) {
+            c.motor = to;
+        }
+        if self.selected == Some(from) {
+            self.selected = Some(to);
+        }
+        if let Some(panel) = self.panels.remove(&from) {
+            self.panels.insert(to, panel);
+        }
+        if let Some(drive) = self.drives.remove(&from) {
+            self.drives.insert(to, drive);
+        }
+        if self.streaming {
+            self.transmit(Transmit::Periodic(None));
+        }
+    }
+    fn read_unknown_target(&mut self) {
+        if let Some(motor) = self.selected
+            && !self.busy
+            && !self.panels.contains_key(&motor)
         {
-            self.busy = true;
-            self.status = status.into();
-            self.value = None;
+            self.submit(Command::Read(motor));
+        }
+    }
+    fn transmit(&self, request: Transmit) {
+        if let Some(worker) = &self.worker {
+            // The worker reports its own end as Closed.
+            let _ = worker.transmit.send(request);
+        }
+    }
+    fn submit(&mut self, command: Command) {
+        let status = match command {
+            Command::Discover => "Scanning IDs 00–7F",
+            Command::Read(_) => "Reading registers",
+            Command::Write(..) => "Writing registers",
+            Command::Save(_) => "Saving parameters",
+        };
+        let batch = matches!(command, Command::Read(_) | Command::Write(..));
+        if let Some(worker) = &self.worker {
+            worker.cancel_batch.store(false, Ordering::Release);
+            if worker.commands.try_send(command).is_ok() {
+                self.busy = true;
+                self.batch_active = batch;
+                self.status = status.into();
+            }
         }
     }
 }
@@ -388,7 +427,7 @@ fn record_text(record: &Record) -> String {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Page {
     Registers,
-    Waveforms,
+    Drive,
     Traffic,
     Queue,
     Display,
@@ -398,12 +437,13 @@ impl App {
     fn connection_controls(&mut self, ui: &mut egui::Ui) {
         if self.worker.is_none() {
             ui.heading("CAN devices");
-            if self.devices.iter().all(|(_, _, available, _)| !available) {
-                ui.label("No active vcan interface");
+            if self.devices.iter().all(|d| !d.up) {
+                ui.label("No active CAN interface");
             }
-            for (name, _, enabled, label) in &self.devices {
-                ui.add_enabled_ui(*enabled, |ui| {
-                    ui.radio_value(&mut self.source, Source::Interface(name.clone()), label);
+            for d in &self.devices {
+                ui.add_enabled_ui(d.up, |ui| {
+                    let source = Source::Interface(d.name.clone());
+                    ui.radio_value(&mut self.source, source, &d.label);
                 });
             }
             ui.radio_value(&mut self.source, Source::Simulation, "Simulator");
@@ -411,7 +451,15 @@ impl App {
                 self.refresh_devices();
             }
             if self.source == Source::Simulation {
-                ui.checkbox(&mut self.distinct, "Separate simulated master IDs");
+                ui.horizontal_wrapped(|ui| {
+                    for (profile, label) in [
+                        (Profile::Dm3520, "One DM3520"),
+                        (Profile::Shared, "Two motors, one master ID"),
+                        (Profile::Distinct, "Two motors, separate master IDs"),
+                    ] {
+                        ui.radio_value(&mut self.profile, profile, label);
+                    }
+                });
             }
         } else {
             ui.strong(format!("Channel · {}", self.source.channel()));
@@ -425,35 +473,16 @@ impl App {
                 self.connect();
             }
             if self.connected
-                && !self.scanned
-                && !self.raw_session
                 && ui
                     .add_enabled(!self.busy, egui::Button::new("Discover"))
                     .clicked()
             {
-                self.submit(Command::Discover, "Scanning IDs 00–7F");
-            }
-            if self.connected
-                && (self.scanned || self.raw_session)
-                && ui
-                    .add_enabled(
-                        !self.busy && !self.streaming && !self.queue_active,
-                        egui::Button::new("Reconnect and rescan"),
-                    )
-                    .clicked()
-            {
-                self.close("Closing session".into());
-                self.connect();
-                self.scan_on_connect = true;
+                self.submit(Command::Discover);
             }
             if self.worker.is_some() && ui.button("Disconnect channel").clicked() {
                 self.close("Disconnected by operator".into());
             }
         });
-
-        if self.streaming && ui.button("Stop periodic transmission").clicked() {
-            self.submit(Command::StopStream, "Stopping periodic transmission");
-        }
         if self.batch_active
             && ui.button("Cancel after current register").clicked()
             && let Some(w) = &self.worker
@@ -466,12 +495,12 @@ impl App {
         }
         if self.connected
             && self.status.contains(" batch:")
-            && let Some(batch) = self.selected.and_then(|m| self.batches.get_mut(&m))
-            && batch.latest_failed()
+            && let Some(panel) = self.selected.and_then(|m| self.panels.get_mut(&m))
+            && panel.has_failures()
             && ui.button("Inspect failed registers").clicked()
         {
             self.page = Page::Registers;
-            batch.inspect_failures();
+            panel.inspect_failures();
         }
     }
     fn select_target(&mut self, ui: &mut egui::Ui) {
@@ -496,102 +525,80 @@ impl App {
             });
         });
         if previous != self.selected {
-            self.value = None;
             self.status.clear();
+            self.read_unknown_target();
+        }
+        if let Some(motor) = self.selected {
+            self.motor_state(ui, motor);
         }
     }
-    fn registers(&mut self, ui: &mut egui::Ui) {
-        let previous = self.rid;
-        ui.add_enabled_ui(!self.busy && !self.streaming, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut self.rid, 14, "Firmware · RID 0x0E");
-                ui.radio_value(&mut self.rid, 36, "Subversion · RID 0x24");
-                ui.radio_value(&mut self.rid, CurrentBandwidth::RID, "I_BW · RID 0x18");
-            });
-            if ui
-                .add_enabled(self.selected.is_some(), egui::Button::new("Read register"))
-                .clicked()
-                && let Some(m) = self.selected
+    fn motor_state(&mut self, ui: &mut egui::Ui, motor: Motor) {
+        let reported = self.panels.get(&motor).and_then(registers::Panel::mode);
+        let mode = self.drives.entry(motor).or_default().mode(reported);
+        ui.horizontal_wrapped(|ui| {
+            for (label, action) in [("Enable", Action::Enable), ("Disable", Action::Disable)] {
+                if ui.button(label).clicked()
+                    && let Some(request) = drive::action(motor, mode, action)
+                {
+                    self.transmit(request);
+                }
+            }
+            if let Some((_, f)) = self.waveform.last(motor) {
+                let text = egui::RichText::new(state_text(f.state));
+                ui.label(if f.state > 1 {
+                    text.color(appearance::ERROR)
+                } else {
+                    text
+                });
+                ui.label(format!(
+                    "MOS {} °C · winding {} °C",
+                    f.mos_celsius, f.winding_celsius
+                ));
+            }
+            let low = |m: Motor| (m.master, m.esc.as_raw() & 15);
+            if self
+                .candidates
+                .iter()
+                .any(|c| c.motor != motor && low(c.motor) == low(motor))
             {
-                self.submit(Command::Read(m, self.rid), "Waiting for register reply");
+                ui.label("State hidden: another motor answers with the same IDs. Change MST_ID.");
             }
         });
-        if previous != self.rid {
-            self.value = None;
-            self.status = "Ready to read".into();
-        }
-        if let Some((m, r, v)) = self.value
-            && Some(m) == self.selected
-            && r == self.rid
-        {
-            ui.monospace(format!(
-                "{} · wire bytes {}",
-                dm_motor::register_text(r, v),
-                super::hex(&v)
-            ));
-            if r == CurrentBandwidth::RID {
-                let current = f32::from_le_bytes(v);
-                ui.label(format!("Current I_BW  {current}"));
-                let label = ui.label("New I_BW (100–10000)");
-                ui.text_edit_singleline(&mut self.edit)
-                    .labelled_by(label.id);
-                let edited = self
-                    .edit
-                    .parse::<f32>()
-                    .ok()
-                    .and_then(CurrentBandwidth::new);
-                let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
-                if !unique {
-                    ui.label("Conflicting replies for this ESC ID.");
-                }
-                if edited.is_none() {
-                    ui.label("Enter a finite number from 100 to 10000.");
-                }
-                if ui
-                    .add_enabled(
-                        unique
-                            && CurrentBandwidth::new(current).is_some()
-                            && edited.is_some_and(|v| v.value() != current),
-                        egui::Button::new("Write and verify"),
-                    )
-                    .clicked()
-                    && let Some(value) = edited
-                {
-                    self.submit(
-                        Command::SetBandwidth(m, value),
-                        "Checking write echo and readback",
-                    );
-                }
-            }
-        }
-        if self.connected
-            && self.scanned
-            && let Some(m) = self.selected
-        {
-            let unique = dm_motor::Discovery::unique_in(&self.candidates, m);
-            if let Some(cmd) = self.batches.entry(m).or_default().show(
-                ui,
-                m,
-                unique && !self.busy && !self.streaming,
-            ) {
-                if let Some(w) = &self.worker {
-                    w.cancel_batch.store(false, Ordering::Release);
-                }
-                self.batch_active = true;
-                self.submit(cmd, "Processing register batch");
-            }
+    }
+    fn registers(&mut self, ui: &mut egui::Ui, motor: Motor) {
+        let panel = self.panels.entry(motor).or_default();
+        if let Some(command) = panel.show(ui, motor, !self.busy) {
+            self.submit(command);
         }
     }
-    fn waveforms(&mut self, ui: &mut egui::Ui) {
-        let motors: Vec<_> = self.candidates.iter().map(|c| c.motor).collect();
-        if let Some(command) = self.waveform.show(
-            ui,
-            self.selected,
-            &motors,
-            self.connected && self.scanned && !self.busy,
-            self.streaming,
-        ) {
-            self.submit(command, "Updating transmission");
+    fn drive(&mut self, ui: &mut egui::Ui) {
+        let Some(motor) = self.selected.filter(|_| self.connected) else {
+            self.waveform.show(ui, None);
+            return;
+        };
+        let mut outputs = vec![];
+        let panel = self.panels.get(&motor);
+        let reported = panel.and_then(registers::Panel::mode);
+        let limits = panel.and_then(registers::Panel::limits);
+        let drive = self.drives.entry(motor).or_default();
+        let (idle, active) = (!self.busy, self.streaming);
+        let mut controls =
+            |ui: &mut egui::Ui| outputs = drive.show(ui, motor, reported, limits, idle, active);
+        if ui.available_width() >= 900. {
+            ui.columns_const(|[left, right]| {
+                controls(left);
+                self.waveform.show(right, Some(motor));
+            });
+        } else {
+            controls(ui);
+            ui.separator();
+            self.waveform.show(ui, Some(motor));
+        }
+        for output in outputs {
+            match output {
+                drive::Output::Exchange(command) => self.submit(command),
+                drive::Output::Transmit(request) => self.transmit(request),
+            }
         }
     }
     fn display_options(&mut self, ui: &mut egui::Ui) {
@@ -705,7 +712,7 @@ impl eframe::App for App {
                 ui.set_min_size(ui.available_size());
                 ScrollArea::vertical().id_salt("workspace").show(ui, |ui| {
                     self.connection_controls(ui);
-                    if self.scanned && self.connected {
+                    if self.connected && !self.candidates.is_empty() {
                         self.select_target(ui);
                     }
                     ui.separator();
@@ -717,8 +724,8 @@ impl eframe::App for App {
                                 self.connected && self.selected.is_some(),
                             ),
                             (
-                                Page::Waveforms,
-                                "Waveforms",
+                                Page::Drive,
+                                "Drive and waveforms",
                                 self.waveform.has_target() || self.selected.is_some(),
                             ),
                             (
@@ -726,11 +733,7 @@ impl eframe::App for App {
                                 "CAN traffic",
                                 !self.captured_channel.is_empty(),
                             ),
-                            (
-                                Page::Queue,
-                                "Raw CAN queue",
-                                self.connected && !self.scanned,
-                            ),
+                            (Page::Queue, "Raw CAN queue", self.connected),
                             (Page::Display, "Display", true),
                         ] {
                             if available && ui.selectable_label(self.page == page, label).clicked()
@@ -741,17 +744,19 @@ impl eframe::App for App {
                     });
                     ui.separator();
                     match self.page {
-                        Page::Registers if self.connected && self.selected.is_some() => {
-                            self.registers(ui)
+                        Page::Registers if self.connected => {
+                            if let Some(motor) = self.selected {
+                                self.registers(ui, motor);
+                            }
                         }
-                        Page::Waveforms => self.waveforms(ui),
+                        Page::Drive => self.drive(ui),
                         Page::Traffic => self.traffic(ui),
                         Page::Display => self.display_options(ui),
-                        Page::Queue if self.connected && !self.scanned => {
+                        Page::Queue if self.connected => {
                             if let Some(action) =
                                 self.queue.show(ui, self.queue_active, self.queue_paused)
                             {
-                                self.submit(Command::Queue(action), "Updating queue");
+                                self.transmit(Transmit::Queue(action));
                             }
                         }
                         _ => {}
@@ -817,25 +822,34 @@ fn normal_launch_waits_for_an_interface_and_simulation_is_opt_in() {
 }
 
 #[cfg(test)]
+fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !done(app) {
+        assert!(std::time::Instant::now() < end, "{}", app.status);
+        app.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+#[cfg(test)]
+fn discover(app: &mut App) {
+    app.connect();
+    wait(app, |app| app.connected);
+    app.submit(Command::Discover);
+    wait(app, |app| !app.busy);
+}
+
+#[cfg(test)]
 #[test]
 fn reconnect_keeps_received_frames_and_never_restores_transmission() {
     let mut app = App::new(Source::Simulation);
-    app.connect();
-    app.scan_on_connect = true;
-    let wait_scan = |app: &mut App| {
-        let end = std::time::Instant::now() + Duration::from_secs(5);
-        while !app.scanned && std::time::Instant::now() < end {
-            app.poll();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(app.candidates.len(), 2);
-    };
-    wait_scan(&mut app);
+    app.profile = Profile::Shared;
+    discover(&mut app);
+    assert_eq!(app.candidates.len(), 2);
     app.close("Disconnected by operator".into());
     assert!(app.status.contains("motor state unknown"));
     assert!(app.history.latest_received().is_some());
     app.connect();
-    assert!(!app.streaming && !app.raw_session && !app.queue_active);
+    assert!(!app.streaming && !app.queue_active);
     assert_eq!(app.archives.len(), 1);
     let (channel, archive, _) = &app.archives[0];
     assert!(archive.latest_received().is_some());
@@ -845,8 +859,22 @@ fn reconnect_keeps_received_frames_and_never_restores_transmission() {
     let csv = std::fs::read_to_string(file).unwrap();
     assert!(csv.contains("worker_elapsed_ns") && csv.contains("simulator,RX local"));
     assert!(app.history.latest_received().is_none());
-    app.scan_on_connect = true;
-    wait_scan(&mut app);
+}
+
+#[cfg(test)]
+#[test]
+fn discovery_reads_the_target_and_an_id_change_keeps_it_selected() {
+    let mut app = App::new(Source::Simulation);
+    discover(&mut app);
+    let before = app.selected.unwrap();
+    assert!(app.panels[&before].limits().is_some());
+    let write = dm_motor::RegisterWrite::parse(8, "5").unwrap();
+    app.submit(Command::Write(before, vec![write]));
+    wait(&mut app, |app| !app.busy);
+    let after = app.selected.unwrap();
+    assert_eq!(after.esc.as_raw(), 5, "{}", app.status);
+    assert!(app.panels.contains_key(&after) && !app.panels.contains_key(&before));
+    assert_eq!(app.candidates[0].motor, after);
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -856,22 +884,12 @@ fn empty_vcan_recovers_with_a_new_peer() {
     use std::process::{Command as Process, Stdio};
     let name = std::env::var("DM_VCAN_B").unwrap();
     let mut app = App::new(Source::Interface(name.clone()));
-    let scan = |app: &mut App| {
-        app.connect();
-        app.scan_on_connect = true;
-        let end = std::time::Instant::now() + Duration::from_secs(5);
-        while !app.scanned && std::time::Instant::now() < end {
-            app.poll();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(app.scanned);
-    };
-    scan(&mut app);
+    discover(&mut app);
     assert!(app.candidates.is_empty());
     assert!(app.status.contains("No replies"));
     app.close("Reconnecting".into());
     let mut peer = Process::new("dm-tool")
-        .args(["simulate-vcan", &name, "--distinct-masters"])
+        .args(["simulate", &name, "distinct"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -881,7 +899,7 @@ fn empty_vcan_recovers_with_a_new_peer() {
         &mut ready,
     )
     .unwrap();
-    scan(&mut app);
+    discover(&mut app);
     let found = app.candidates.len();
     peer.kill().unwrap();
     peer.wait().unwrap();

@@ -1,11 +1,8 @@
-use super::{
-    periodic::{Request, Schedule, unique},
-    worker::{Command, Record},
-};
+use super::{appearance, worker::Record};
 use can::Origin;
-use dm_motor::{BatchRow, Feedback, Motor, RowResult, Traffic};
+use dm_motor::{Feedback, Limits, Motor, Traffic, state_text};
 use eframe::egui;
-use egui_plot::{Legend, Line, LineStyle, Plot};
+use egui_plot::{AxisHints, Line, LineStyle, Plot};
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
@@ -18,12 +15,38 @@ struct Sample {
     time: Duration,
     f: Feedback,
     payload: [u8; 8],
-    physical: Option<[f64; 3]>,
+    limits: Option<Limits>,
 }
-fn physical(f: Feedback, limits: [f64; 3]) -> [f64; 3] {
+impl Sample {
+    fn values(&self, scaled: bool) -> [f64; 5] {
+        let f = self.f;
+        let [p, v, t] = self
+            .limits
+            .filter(|_| scaled)
+            .map(|limits| physical(f, limits))
+            .unwrap_or_else(|| [f.position, f.velocity, f.torque].map(f64::from));
+        let [mos, winding] = [f.mos_celsius, f.winding_celsius].map(f64::from);
+        [p, v, t, mos, winding]
+    }
+    /// The step between two adjacent codes.
+    fn resolution(&self, index: usize, scaled: bool) -> f64 {
+        let next = Feedback {
+            position: self.f.position ^ 1,
+            velocity: self.f.velocity ^ 1,
+            torque: self.f.torque ^ 1,
+            ..self.f
+        };
+        match self.limits.filter(|_| scaled && index < 3) {
+            Some(limits) => (physical(next, limits)[index] - physical(self.f, limits)[index]).abs(),
+            None => 0.2,
+        }
+    }
+}
+fn physical(f: Feedback, limits: Limits) -> [f64; 3] {
     let raw = [f.position, f.velocity, f.torque];
-    let max = [65535., 4095., 4095.];
-    std::array::from_fn(|i| (2. * f64::from(raw[i]) / max[i] - 1.) * limits[i])
+    let codes = [65535., 4095., 4095.];
+    let limits = [limits.position, limits.velocity, limits.torque].map(f64::from);
+    std::array::from_fn(|i| (2. * f64::from(raw[i]) / codes[i] - 1.) * limits[i])
 }
 fn nearest(data: &[Sample], t: f64) -> usize {
     let right = data.partition_point(|s| s.time.as_secs_f64() < t);
@@ -38,30 +61,24 @@ fn nearest(data: &[Sample], t: f64) -> usize {
         right
     }
 }
-fn slope(start: Sample, end: Sample, index: usize) -> Option<f64> {
+fn slope(start: Sample, end: Sample, index: usize, scaled: bool) -> Option<f64> {
     let dt = end.time.checked_sub(start.time)?.as_secs_f64();
-    (dt > 0.).then(|| (f64::from(values(end.f)[index]) - f64::from(values(start.f)[index])) / dt)
+    (dt > 0.).then(|| (end.values(scaled)[index] - start.values(scaled)[index]) / dt)
 }
-const SERIES: [&str; 5] = [
-    "Position (raw)",
-    "Velocity (raw)",
-    "Torque (raw)",
-    "MOS (°C)",
-    "Winding (°C)",
-];
+const SERIES: [&str; 5] = ["Position", "Velocity", "Torque", "MOS", "Winding"];
+fn unit(index: usize, scaled: bool) -> &'static str {
+    match index {
+        3 | 4 => "°C",
+        _ if !scaled => "raw",
+        0 => "rad",
+        1 => "rad/s",
+        _ => "N·m",
+    }
+}
 pub(super) const VISIBLE_SAMPLES: [usize; 4] = [25, 100, 500, 4096];
-fn values(f: Feedback) -> [u16; 5] {
-    [
-        f.position,
-        f.velocity,
-        f.torque,
-        u16::from(f.mos_celsius),
-        u16::from(f.winding_celsius),
-    ]
-}
 pub(super) struct Waveform {
     samples: VecDeque<Sample>,
-    limits: HashMap<Motor, [f64; 3]>,
+    limits: HashMap<Motor, Limits>,
     anchor: Option<Sample>,
     evicted: usize,
     target: Option<Motor>,
@@ -70,10 +87,6 @@ pub(super) struct Waveform {
     cursor: usize,
     selected_sample: Option<usize>,
     follow: bool,
-    interval: String,
-    count: String,
-    speed: String,
-    velocity: bool,
     path: String,
     export_result: String,
 }
@@ -86,50 +99,30 @@ impl Default for Waveform {
             evicted: 0,
             target: None,
             visible: 100,
-            series: [true, false, false, false, false],
+            series: [true, true, true, false, false],
             cursor: 0,
             selected_sample: None,
             follow: true,
-            interval: "100".into(),
-            count: "10".into(),
-            speed: "0".into(),
-            velocity: false,
             path: String::new(),
             export_result: String::new(),
         }
     }
 }
 impl Waveform {
-    pub fn register_limits(&mut self, m: Motor, rows: &[BatchRow]) {
-        if !rows.iter().any(|row| (21..=23).contains(&row.rid)) {
-            return;
-        }
-        let mut limits = [0.; 3];
-        for (i, limit) in limits.iter_mut().enumerate() {
-            if let Some(RowResult::Read(bytes)) = rows
-                .iter()
-                .find(|row| usize::from(row.rid) == 21 + i)
-                .map(|r| &r.result)
-            {
-                *limit = f64::from(f32::from_le_bytes(*bytes));
-            }
-        }
-        if limits.iter().all(|v| v.is_finite() && *v > 0.) {
-            self.limits.insert(m, limits);
-        } else {
-            self.limits.remove(&m);
-        }
+    /// Applies to the samples received from now on.
+    pub fn set_limits(&mut self, m: Motor, limits: Limits) {
+        self.limits.insert(m, limits);
     }
 
     pub fn has_target(&self) -> bool {
         self.target.is_some()
     }
-    pub fn last_state(&self, m: Motor) -> Option<(Duration, u8)> {
+    pub fn last(&self, m: Motor) -> Option<(Duration, Feedback)> {
         self.samples
             .iter()
             .rev()
             .find(|s| s.f.motor == m)
-            .map(|s| (s.time, s.f.state))
+            .map(|s| (s.time, s.f))
     }
     pub fn observe(&mut self, record: &Record, motors: &[Motor]) {
         let Traffic::Received(rx) = &record.traffic else {
@@ -148,20 +141,13 @@ impl Waveform {
             self.samples.push_back(Sample {
                 sequence: self.evicted + self.samples.len(),
                 time: record.elapsed,
-                physical: self.limits.get(&f.motor).map(|limits| physical(f, *limits)),
+                limits: self.limits.get(&f.motor).copied(),
                 f,
                 payload,
             });
         }
     }
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        target: Option<Motor>,
-        motors: &[Motor],
-        ready: bool,
-        active: bool,
-    ) -> Option<Command> {
+    pub fn show(&mut self, ui: &mut egui::Ui, target: Option<Motor>) {
         if let Some(m) = target
             && self.target != Some(m)
         {
@@ -170,88 +156,9 @@ impl Waveform {
             self.follow = true;
             self.export_result.clear();
         }
-        let m = self.target?;
-        let mut command = None;
-        ui.vertical(|ui| {
-            let identifiable = unique(m, motors);
-            if ready && !identifiable {
-                ui.label("Feedback is ambiguous for this master ID and ESC ID nibble.");
-            }
-            ui.add_enabled_ui(ready && identifiable, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.radio_value(&mut self.velocity, false, "Request status");
-                    ui.radio_value(&mut self.velocity, true, "Velocity command");
-                });
-                if self.velocity {
-                    let l = ui.label("Velocity (rad/s)");
-                    ui.text_edit_singleline(&mut self.speed).labelled_by(l.id);
-                    ui.add_enabled_ui(!active, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Enable velocity mode motor").clicked() {
-                                command = Some(Command::Enable(m, true));
-                            }
-                            if ui.button("Disable motor").clicked() {
-                                command = Some(Command::Enable(m, false));
-                            }
-                        });
-                    });
-                }
-                let request = if self.velocity {
-                    self.speed
-                        .parse::<f32>()
-                        .ok()
-                        .filter(|v| v.is_finite())
-                        .map(Request::Velocity)
-                } else {
-                    Some(Request::Status)
-                };
-                ui.horizontal_wrapped(|ui| {
-                    for (label, field) in [
-                        ("Interval (ms)", &mut self.interval),
-                        ("Count (0 = unlimited)", &mut self.count),
-                    ] {
-                        let label = ui.label(label);
-                        ui.add(egui::TextEdit::singleline(field).desired_width(58.))
-                            .labelled_by(label.id);
-                    }
-                    let config = self
-                        .interval
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|v| (1..=60000).contains(v))
-                        .zip(self.count.parse::<u32>().ok())
-                        .zip(request)
-                        .map(|((ms, n), request)| Schedule {
-                            motor: m,
-                            request,
-                            interval: Duration::from_millis(ms),
-                            count: (n != 0).then_some(n),
-                        });
-                    let invalid = config.is_none();
-                    if ui
-                        .add_enabled(
-                            config.is_some(),
-                            egui::Button::new(if active {
-                                "Update periodic transmission"
-                            } else {
-                                "Start periodic transmission"
-                            }),
-                        )
-                        .clicked()
-                        && let Some(c) = config
-                    {
-                        command = Some(Command::Stream(c));
-                    }
-                    if invalid {
-                        ui.label(
-                            "Use an interval of 1–60000 ms, a whole count and a finite velocity.",
-                        );
-                    }
-                });
-            });
+        if let Some(m) = self.target {
             self.plot(ui, m);
-        });
-        command
+        }
     }
     fn plot(&mut self, ui: &mut egui::Ui, m: Motor) {
         let data: Vec<_> = self
@@ -281,6 +188,7 @@ impl Waveform {
             ui.label("No feedback received");
             return;
         }
+        let scaled = data.iter().all(|s| s.limits.is_some());
         ui.horizontal_wrapped(|ui| {
             for (i, name) in SERIES.iter().enumerate() {
                 ui.checkbox(&mut self.series[i], *name);
@@ -300,55 +208,66 @@ impl Waveform {
             }
         }
         let range = &data[data.len().saturating_sub(self.visible)..];
-        let plot = Plot::new(("feedback", m.esc.as_raw(), m.master.as_raw(), self.visible))
-            .height(180.)
-            .allow_drag(false)
-            .sense(egui::Sense::click_and_drag())
-            .legend(Legend::default())
-            .x_axis_label("Elapsed time at reception (s)")
-            .show(ui, |plot| {
-                if let Some(t) = self.anchor {
-                    plot.vline(egui_plot::VLine::new("Range start", t.time.as_secs_f64()));
-                }
-                if !self.follow
-                    && let Some(point) = data.get(self.cursor)
-                {
-                    plot.vline(
-                        egui_plot::VLine::new("Selected sample", point.time.as_secs_f64())
-                            .style(LineStyle::dashed_dense()),
-                    );
-                }
-                for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
-                    let points: Vec<[f64; 2]> = range
-                        .iter()
-                        .map(|s| [s.time.as_secs_f64(), f64::from(values(s.f)[i])])
-                        .collect();
-                    let style = match i {
-                        0 => LineStyle::Solid,
-                        1 => LineStyle::dashed_dense(),
-                        2 => LineStyle::dotted_dense(),
-                        3 => LineStyle::dashed_loose(),
-                        _ => LineStyle::dotted_loose(),
-                    };
-                    plot.line(Line::new(*name, points).style(style));
-                }
-            });
-        let index =
-            |p| data.len() - range.len() + nearest(range, plot.transform.value_from_position(p).x);
-        let primary = egui::PointerButton::Primary;
-        if plot.response.drag_started_by(primary)
-            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
-        {
-            self.anchor = Some(data[index(pos)]);
+        let link = egui::Id::unique(("feedback", m, self.visible));
+        for (i, name) in SERIES.iter().enumerate() {
+            if !self.series[i] {
+                continue;
+            }
+            let points: Vec<[f64; 2]> = range
+                .iter()
+                .map(|s| [s.time.as_secs_f64(), s.values(scaled)[i]])
+                .collect();
+            let (low, high) = points
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
+            // 静止中の1コードの揺れを、縦軸いっぱいに拡大しない。
+            let margin = 10. * range[0].resolution(i, scaled);
+            let plot = Plot::new((link, i))
+                .height(120.)
+                .allow_drag(false)
+                .sense(egui::Sense::click_and_drag())
+                .link_axis(link, egui::Vec2b::new(true, false))
+                .custom_y_axes(vec![
+                    AxisHints::new_y()
+                        .label(format!("{name} ({})", unit(i, scaled)))
+                        .label_spacing(12.0..=20.0)
+                        .min_thickness(64.),
+                ])
+                .include_y(low - margin)
+                .include_y(high + margin)
+                .show(ui, |plot| {
+                    if let Some(t) = self.anchor {
+                        plot.vline(egui_plot::VLine::new("Range start", t.time.as_secs_f64()));
+                    }
+                    if !self.follow
+                        && let Some(point) = data.get(self.cursor)
+                    {
+                        plot.vline(
+                            egui_plot::VLine::new("Selected sample", point.time.as_secs_f64())
+                                .style(LineStyle::dashed_dense()),
+                        );
+                    }
+                    plot.line(Line::new(*name, points).color(appearance::PLOT));
+                });
+            let index = |p| {
+                data.len() - range.len() + nearest(range, plot.transform.value_from_position(p).x)
+            };
+            let primary = egui::PointerButton::Primary;
+            if plot.response.drag_started_by(primary)
+                && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+            {
+                self.anchor = Some(data[index(pos)]);
+            }
+            if (plot.response.clicked_by(primary)
+                || plot.response.dragged_by(primary)
+                || plot.response.drag_stopped_by(primary))
+                && let Some(p) = plot.response.interact_pointer_pos()
+            {
+                self.cursor = index(p);
+                self.follow = false;
+            }
         }
-        if (plot.response.clicked_by(primary)
-            || plot.response.dragged_by(primary)
-            || plot.response.drag_stopped_by(primary))
-            && let Some(p) = plot.response.interact_pointer_pos()
-        {
-            self.cursor = index(p);
-            self.follow = false;
-        }
+        ui.label("Elapsed time at reception (s)");
         self.cursor = if self.follow {
             data.len() - 1
         } else {
@@ -381,16 +300,20 @@ impl Waveform {
             format!(" · {:.3} ms after previous", elapsed.as_secs_f64() * 1000.)
         });
         ui.label(format!(
-            "Sample {} · {:.6} s{interval} · state {:X}",
+            "Sample {} · {:.6} s{interval} · {}",
             self.cursor + 1,
             s.time.as_secs_f64(),
-            s.f.state
+            state_text(s.f.state)
         ));
         let readings: Vec<_> = SERIES
             .iter()
             .enumerate()
             .filter(|(i, _)| self.series[*i])
-            .map(|(i, name)| format!("{name}: {}", values(s.f)[i]))
+            .map(|(i, name)| {
+                let unit = unit(i, scaled);
+                let digits = if unit == "raw" || unit == "°C" { 0 } else { 4 };
+                format!("{name} {:.digits$} {unit}", s.values(scaled)[i])
+            })
             .collect();
         if !readings.is_empty() {
             ui.monospace(readings.join(" · "));
@@ -400,9 +323,6 @@ impl Waveform {
             s.f.motor.master.as_raw(),
             hex::encode_upper(s.payload)
         ));
-        if let Some([p, v, t]) = s.physical {
-            ui.label(format!("{p:.5} rad · {v:.5} rad/s · {t:.5} N·m"));
-        }
         if ui.button("Mark range start at this sample").clicked() {
             self.anchor = Some(s);
         }
@@ -429,8 +349,10 @@ impl Waveform {
                         selected.len()
                     ));
                     for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
-                        if let Some(rate) = slope(selected[0], selected[selected.len() - 1], i) {
-                            ui.label(format!("{name} slope: {rate:.5}/s"));
+                        if let Some(rate) =
+                            slope(selected[0], selected[selected.len() - 1], i, scaled)
+                        {
+                            ui.label(format!("{name} slope: {rate:.5} {}/s", unit(i, scaled)));
                         }
                     }
                     selected
@@ -480,7 +402,9 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
         ])?;
         for (i, sample) in data.iter().enumerate() {
             let f = sample.f;
-            let physical = sample.physical.map(|values| values.map(|n| n.to_string()));
+            let physical = sample
+                .limits
+                .map(|limits| physical(f, limits).map(|n| n.to_string()));
             let [position, velocity, torque] = physical.unwrap_or_default();
             let interval = i
                 .checked_sub(1)
@@ -525,36 +449,29 @@ mod tests {
             winding_celsius: 4,
         };
         let mut w = Waveform::default();
-        let mut rows = [21, 22, 23].map(|rid| BatchRow {
-            rid,
-            result: RowResult::Read(10f32.to_le_bytes()),
-        });
-        w.register_limits(motor, &rows);
+        w.set_limits(motor, Limits::new(10., 10., 10., 0., 0.));
         let p = physical(f, w.limits[&motor]);
         assert_eq!(p, [-10., 10., -10.]);
-        rows[1].result = RowResult::Read(f32::NAN.to_le_bytes());
-        w.register_limits(motor, &rows);
-        assert!(w.limits.is_empty());
         let a = Sample {
             sequence: 0,
             time: Duration::ZERO,
             f,
             payload: [0; 8],
-            physical: None,
+            limits: None,
         };
         let b = Sample {
             sequence: 1,
             time: Duration::from_secs(2),
             f: Feedback { position: 20, ..f },
             payload: [0; 8],
-            physical: Some(p),
+            limits: w.limits.get(&motor).copied(),
         };
         for (t, expected) in [(-1., 0), (0.5, 0), (1., 0), (1.5, 1), (4., 1)] {
             assert_eq!(nearest(&[a, b], t), expected);
         }
-        assert_eq!(slope(a, a, 0), None);
-        assert_eq!(slope(b, a, 0), None);
-        assert_eq!(slope(a, b, 0), Some(10.));
+        assert_eq!(slope(a, a, 0, false), None);
+        assert_eq!(slope(b, a, 0, false), None);
+        assert_eq!(slope(a, b, 0, false), Some(10.));
         let packet = Record {
             elapsed: Duration::ZERO,
             traffic: Traffic::Received(can::Reception {
@@ -579,7 +496,7 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(&rows[0][9], "");
-        assert_eq!(&rows[1][9], "-10");
+        assert_eq!(&rows[0][10], "");
+        assert_eq!(&rows[1][10], "10");
     }
 }
