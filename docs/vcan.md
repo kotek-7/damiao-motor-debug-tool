@@ -14,7 +14,7 @@ sudo dm-tool link add-vcan vcan0
 dm-tool simulate vcan0 distinct
 ```
 
-`Ready on vcan0` と表示されたら、GUIの **CAN devices** で `vcan0` を選び、**Connect → Discover** を押します。2台のモーターが見つかります。模擬モーターは Ctrl+C で終了します。
+`Ready on vcan0` と表示されたら、GUIの左上で `vcan0` を選び、**Connect → Discover** を押します。2台のモーターが見つかります。模擬モーターは Ctrl+C で終了します。
 
 | 模擬モーター | 台数 | 内容 |
 |---|---|---|

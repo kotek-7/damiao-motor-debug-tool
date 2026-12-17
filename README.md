@@ -51,7 +51,7 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 メニューから起動するか、`dm-tool gui` を実行します。
 
 1. 変換基板をつなぎ、**Device manager** でモーターと同じ速度を選んで <kbd>Start at</kbd> を押します。SLCANの基板は **Attach SLCAN adapter** で割り当てます。リンクがすでに起動していれば不要です。
-2. **CAN devices** でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、見つかったモーターの設定が読み出されます。
+2. 画面の左上でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、見つかったモーターの設定が読み出されます。
 
 モーターは **ESC · Master** の組で表示されます。ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。
 
@@ -69,7 +69,7 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 | PVT | 位置、速度、電流の上限 |
 | CST | トルク |
 
-選べるモードはモーターの機種とファームウェアで決まります。対応しないモードを選ぶと、モーターが返した現在の番号とともに失敗と表示します。
+選べるモードはモーターの機種とファームウェアで決まります。モーターが切替を断ったモードは、次から選べなくなります。速度の単位は `rad/s` と `rpm` を切り替えられます。
 
 ### 設定を変える
 
@@ -79,7 +79,7 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 
 書き込んだ値は電源を切ると失われます。残すには、モーターを無効にして <kbd>Save to motor</kbd> を押します。
 
-**Preset file** では設定をCSVに保存し、別のモーターの入力欄へ読み込めます。CAN IDと通信速度は含みません。
+**Preset file** では設定を公式DMToolと同じTXT形式で保存し、別のモーターの入力欄へ読み込めます。CAN IDと通信速度も読み込むときは **Load CAN IDs and bit rate** を選びます。
 
 <br clear="right">
 
@@ -95,9 +95,18 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 | `TX echo` | リンクへ送り出された |
 | `RX` | 応答が届いた |
 
-`TX echo` の後に `RX` がなければ、相手が応答していません。IDや方向で絞り込み、CSVかExcelに保存できます。
+`TX echo` の後に `RX` がなければ、相手が応答していません。IDや方向で絞り込み、CSVかExcelに保存できます。画面の上には、毎秒の送受信数とバスの使用率が出ます。
 
 <br clear="right">
+
+### 任意のフレームを送る
+
+**Raw CAN queue** に並べたフレームを、決めた間隔と回数で順に送ります。
+
+| 1巡ごとの変化 | 動き |
+|---|---|
+| **Increase ID each pass** | IDを指定の幅で増やし、終わりのIDを超えると元に戻る |
+| **Write pass number into data** | データの先頭に、0から始まる巡回数を下位バイトから書く |
 
 ## ログを復号する
 
