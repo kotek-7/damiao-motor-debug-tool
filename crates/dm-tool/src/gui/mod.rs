@@ -1,5 +1,7 @@
 mod analyzer;
 mod appearance;
+#[cfg(target_os = "linux")]
+mod devices;
 mod drive;
 mod queue;
 mod registers;
@@ -12,6 +14,8 @@ use eframe::egui::{self, ScrollArea};
 use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
 use worker::{Command, Link, Record, ResultEvent, Transmit, Worker};
 
+#[cfg(target_os = "linux")]
+use crate::device_manager;
 use crate::simulator::Profile;
 
 pub(super) fn launch(interface: Option<String>) -> Result<(), String> {
@@ -34,6 +38,9 @@ pub(super) fn launch(interface: Option<String>) -> Result<(), String> {
             cc.egui_ctx.global_style_mut(appearance::configure);
             let mut app = App::new(Source::from_arg(interface));
             app.refresh_devices();
+            if app.devices.iter().all(|d| !d.up) {
+                app.page = Page::Devices;
+            }
             let saved = cc
                 .storage
                 .and_then(|storage| eframe::get_value::<Preferences>(storage, eframe::APP_KEY))
@@ -101,11 +108,18 @@ impl Source {
         }
     }
 }
+/// None marks what the operating system does not report.
 struct Device {
     name: String,
     index: u32,
     up: bool,
     label: String,
+    virtual_can: bool,
+    driver: Option<String>,
+    bitrate: Option<u32>,
+    data_bitrate: Option<u32>,
+    fd_supported: Option<bool>,
+    attached_slcan: bool,
 }
 struct App {
     zoom: f32,
@@ -113,6 +127,8 @@ struct App {
     page: Page,
     captured_channel: String,
     devices: Vec<Device>,
+    #[cfg(target_os = "linux")]
+    manager: devices::Manager,
     worker: Option<Worker>,
     status: String,
     connected: bool,
@@ -142,6 +158,8 @@ impl App {
             page: Page::Registers,
             captured_channel: String::new(),
             devices: vec![],
+            #[cfg(target_os = "linux")]
+            manager: Default::default(),
             worker: None,
             status: "Disconnected".into(),
             connected: false,
@@ -181,7 +199,14 @@ impl App {
                             Some(rate) => format!("{} · {} kbps", i.name, rate / 1000),
                             None => i.name.clone(),
                         };
+                        let rate = |v: Option<u64>| v.and_then(|v| u32::try_from(v).ok());
                         Device {
+                            virtual_can: i.virtual_can,
+                            driver: device_manager::driver(&i.name),
+                            bitrate: rate(i.bitrate),
+                            data_bitrate: rate(i.data_bitrate),
+                            fd_supported: device_manager::fd_supported(&i.name),
+                            attached_slcan: device_manager::attached_slcan(&i.name),
                             name: i.name,
                             index: i.index,
                             up: i.up,
@@ -213,6 +238,8 @@ impl App {
         let display = (self.zoom, self.waveform.visible);
         let profile = self.profile;
         let devices = std::mem::take(&mut self.devices);
+        #[cfg(target_os = "linux")]
+        let manager = std::mem::take(&mut self.manager);
         let mut archives = std::mem::take(&mut self.archives);
         if !self.captured_channel.is_empty() {
             archives.push((
@@ -224,6 +251,10 @@ impl App {
         *self = Self::new(self.source.clone());
         self.archives = archives;
         self.devices = devices;
+        #[cfg(target_os = "linux")]
+        {
+            self.manager = manager;
+        }
         (self.zoom, self.waveform.visible) = display;
         self.profile = profile;
         self.captured_channel = self.source.channel().to_owned();
@@ -430,6 +461,7 @@ enum Page {
     Drive,
     Traffic,
     Queue,
+    Devices,
     Display,
 }
 
@@ -601,6 +633,32 @@ impl App {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    fn poll_manager(&mut self) {
+        if let Some((action, result)) = self.manager.finished() {
+            self.refresh_devices();
+            let name = action.link();
+            let device = self.devices.iter().find(|d| d.name == name);
+            let state = device.map_or("not present", |d| if d.up { "running" } else { "stopped" });
+            self.status = match result {
+                Ok(()) => format!("{name} is {state}"),
+                Err(e) => format!("Failed: {e} · {name} is {state}"),
+            };
+            if self.worker.is_none() && state == "running" {
+                self.source = Source::Interface(name.to_owned());
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn manage_devices(&mut self, ui: &mut egui::Ui) {
+        if let Some(action) = self.manager.show(ui, &self.devices) {
+            if self.worker.is_some() && action.link() == self.source.channel() {
+                self.close("Closed to change the link".into());
+                self.page = Page::Devices;
+            }
+            self.manager.start(action, ui.ctx().clone());
+        }
+    }
     fn display_options(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Display zoom");
@@ -701,6 +759,8 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
+        #[cfg(target_os = "linux")]
+        self.poll_manager();
         self.zoom = ui.ctx().zoom_factor();
         if self.worker.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(40));
@@ -734,11 +794,15 @@ impl eframe::App for App {
                                 !self.captured_channel.is_empty(),
                             ),
                             (Page::Queue, "Raw CAN queue", self.connected),
+                            (Page::Devices, "Device manager", cfg!(target_os = "linux")),
                             (Page::Display, "Display", true),
                         ] {
                             if available && ui.selectable_label(self.page == page, label).clicked()
                             {
                                 self.page = page;
+                                if page == Page::Devices {
+                                    self.refresh_devices();
+                                }
                             }
                         }
                     });
@@ -751,6 +815,8 @@ impl eframe::App for App {
                         }
                         Page::Drive => self.drive(ui),
                         Page::Traffic => self.traffic(ui),
+                        #[cfg(target_os = "linux")]
+                        Page::Devices => self.manage_devices(ui),
                         Page::Display => self.display_options(ui),
                         Page::Queue if self.connected => {
                             if let Some(action) =

@@ -32,5 +32,7 @@ contents:
 overrides:
   deb:
     depends: [libc6 (>= 2.39), libgcc-s1, libegl1, libgl1, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, iproute2, xdg-utils, hicolor-icon-theme]
+    recommends: [pkexec, can-utils]
   rpm:
     depends: [glibc >= 2.39, libgcc, libglvnd-egl, libglvnd-glx, libwayland-client, libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, iproute, xdg-utils, hicolor-icon-theme]
+    recommends: [polkit, can-utils]

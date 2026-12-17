@@ -178,3 +178,85 @@ fn queue_validates_before_send_and_preserves_order() {
     );
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+#[ignore = "requires root, slcand and the slcan and vcan modules"]
+fn links_are_created_attached_and_removed() {
+    use can::{Channel, Connection, Frame, Origin, StandardId};
+    use nix::{
+        fcntl::OFlag,
+        pty::{grantpt, posix_openpt, ptsname_r, unlockpt},
+    };
+    use std::{
+        io::{Read, Write},
+        time::{Duration, Instant},
+    };
+    let tool = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dm-tool"))
+            .args(args)
+            .output()
+            .unwrap();
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8(out.stderr).unwrap())
+        }
+    };
+    let up = |name: &str| {
+        let links = can::interfaces().unwrap();
+        links.into_iter().find(|i| i.name == name).map(|i| i.up)
+    };
+    tool(&["link", "add-vcan", "vcan9"]).unwrap();
+    assert_eq!(up("vcan9"), Some(true));
+    tool(&["link", "down", "vcan9"]).unwrap();
+    assert_eq!(up("vcan9"), Some(false));
+    tool(&["link", "up", "vcan9"]).unwrap();
+    assert!(tool(&["link", "detach-slcan", "vcan9"]).is_err());
+    tool(&["link", "delete-vcan", "vcan9"]).unwrap();
+    assert_eq!(up("vcan9"), None);
+
+    let mut adapter = posix_openpt(OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_NONBLOCK).unwrap();
+    grantpt(&adapter).unwrap();
+    unlockpt(&adapter).unwrap();
+    let port = ptsname_r(&adapter).unwrap();
+    fn expect(adapter: &mut impl Read, text: &str) {
+        let mut seen = String::new();
+        let end = Instant::now() + Duration::from_secs(2);
+        while !seen.contains(text) {
+            assert!(Instant::now() < end, "{text:?} not in {seen:?}");
+            let mut buffer = [0; 64];
+            match adapter.read(&mut buffer) {
+                Ok(n) => seen.push_str(&String::from_utf8_lossy(&buffer[..n])),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+    tool(&[
+        "link",
+        "attach-slcan",
+        &port,
+        "slcan9",
+        "--bitrate",
+        "1000000",
+    ])
+    .unwrap();
+    expect(&mut adapter, "O\r");
+    assert_eq!(up("slcan9"), Some(true));
+    assert!(tool(&["link", "delete-vcan", "slcan9"]).is_err());
+    let mut bus = Connection::open_name("slcan9").unwrap();
+    tool(&["send", "slcan9", "std", "123", "classic", "2", "00FF"]).unwrap();
+    expect(&mut adapter, "t123200FF\r");
+    adapter.write_all(b"t0012AABB\r").unwrap();
+    let frame = Frame::classic(StandardId::new(1).unwrap(), &[0xaa, 0xbb]).unwrap();
+    loop {
+        let rx = bus
+            .receive(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        if rx.origin == Origin::Bus {
+            assert_eq!(rx.frame, frame);
+            break;
+        }
+    }
+    tool(&["link", "detach-slcan", "slcan9"]).unwrap();
+    assert_eq!(up("slcan9"), None);
+}

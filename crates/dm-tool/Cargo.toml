@@ -19,6 +19,13 @@ tempfile = { version = "3", optional = true }
 
 rust_xlsxwriter = { version = "0.106", optional = true, features = ["constant_memory"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+nix.workspace = true
+socketcan = { workspace = true, features = ["netlink"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { workspace = true, features = ["fs", "term"] }
+
 [dev-dependencies]
 calamine = "0.40"
 

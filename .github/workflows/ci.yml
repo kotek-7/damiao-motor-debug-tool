@@ -34,7 +34,7 @@ jobs:
           bash scripts/test-orca.sh
       - name: Exercise SocketCAN and disconnection in a guest
         run: |
-          sudo apt-get install -y qemu-system-x86 busybox-static cpio zstd
+          sudo apt-get install -y qemu-system-x86 busybox-static can-utils cpio zstd
           cd "$RUNNER_TEMP"
           kernel=$(apt-cache depends linux-image-generic | sed -n 's/.*Depends: linux-image-\([0-9].*generic\)$/\1/p' | head -1)
           test -n "$kernel"

@@ -1,6 +1,8 @@
 //! Configuration and diagnostics of DAMIAO motors over CAN.
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod device_manager;
 #[cfg(feature = "gui")]
 mod gui;
 mod raw;
@@ -106,6 +108,13 @@ enum Command {
         /// Also show the link kind and configured bit rates.
         #[arg(long)]
         details: bool,
+    },
+    #[cfg(target_os = "linux")]
+    /// Start, stop and configure CAN links (requires root).
+    #[command(after_help = "Example: sudo dm-tool link up can0 --bitrate 1000000")]
+    Link {
+        #[command(subcommand)]
+        action: device_manager::Action,
     },
     #[cfg(target_os = "linux")]
     /// Run a simulated motor on a CAN link.
@@ -397,6 +406,8 @@ fn inspect(command: &Command) -> Result<(), String> {
         Command::Gui { interface } => gui::launch(interface.clone()),
         #[cfg(all(feature = "gui", target_os = "linux"))]
         Command::Desktop { action } => desktop::run(action),
+        #[cfg(target_os = "linux")]
+        Command::Link { action } => device_manager::run(action),
         #[cfg(target_os = "linux")]
         Command::Interfaces { details } => {
             for link in can::interfaces().map_err(|e| e.to_string())? {
