@@ -68,6 +68,7 @@ pub(super) struct Worker {
     pub dropped: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
     pub cancel_batch: Arc<AtomicBool>,
+    started: Instant,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Drop for Worker {
@@ -83,7 +84,13 @@ impl Worker {
         }
     }
 
+    /// The clock of every Record.
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
     pub fn open(link: Link) -> Self {
+        let started = Instant::now();
         let (commands, command_rx) = mpsc::sync_channel(1);
         let (transmit, transmit_rx) = mpsc::channel();
         let (tx, results) = mpsc::channel();
@@ -95,9 +102,8 @@ impl Worker {
         let cancel_batch = Arc::new(AtomicBool::new(false));
         let cancel = cancel_batch.clone();
         let thread = thread::spawn(move || {
-            let start = Instant::now();
             let log = |traffic| {
-                let elapsed = start.elapsed();
+                let elapsed = started.elapsed();
                 if trace.try_send(Record { elapsed, traffic }).is_err() {
                     lost.fetch_add(1, Ordering::Relaxed);
                 }
@@ -137,6 +143,7 @@ impl Worker {
             dropped,
             closed,
             cancel_batch,
+            started,
             thread: Some(thread),
         }
     }

@@ -11,7 +11,11 @@ mod worker;
 use can::{Id, Origin};
 use dm_motor::{Action, Candidate, Motor, Traffic, state_text};
 use eframe::egui::{self, ScrollArea};
-use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 use worker::{Command, Link, Record, ResultEvent, Transmit, Worker};
 
 #[cfg(target_os = "linux")]
@@ -108,6 +112,15 @@ impl Source {
         }
     }
 }
+/// A change to the connected link, held back until its motors have stopped.
+#[cfg(target_os = "linux")]
+struct LinkChange {
+    action: device_manager::Action,
+    stopping: Vec<Motor>,
+    /// Connection time of the request. Older feedback proves nothing.
+    since: Duration,
+    deadline: Instant,
+}
 /// None marks what the operating system does not report.
 struct Device {
     name: String,
@@ -129,6 +142,12 @@ struct App {
     devices: Vec<Device>,
     #[cfg(target_os = "linux")]
     manager: devices::Manager,
+    #[cfg(target_os = "linux")]
+    link_change: Option<LinkChange>,
+    /// Reported together with the result of the link change.
+    unconfirmed_stop: Option<String>,
+    /// Motors whose last requested state is enabled.
+    driven: HashSet<Motor>,
     worker: Option<Worker>,
     status: String,
     connected: bool,
@@ -160,6 +179,10 @@ impl App {
             devices: vec![],
             #[cfg(target_os = "linux")]
             manager: Default::default(),
+            #[cfg(target_os = "linux")]
+            link_change: None,
+            unconfirmed_stop: None,
+            driven: HashSet::new(),
             worker: None,
             status: "Disconnected".into(),
             connected: false,
@@ -297,6 +320,7 @@ impl App {
         self.batch_active = false;
         self.streaming = false;
         self.candidates.clear();
+        self.driven.clear();
         self.selected = None;
     }
     fn poll(&mut self) {
@@ -386,6 +410,9 @@ impl App {
         }
         if self.selected == Some(from) {
             self.selected = Some(to);
+        }
+        if self.driven.remove(&from) {
+            self.driven.insert(to);
         }
         if let Some(panel) = self.panels.remove(&from) {
             self.panels.insert(to, panel);
@@ -565,14 +592,10 @@ impl App {
         }
     }
     fn motor_state(&mut self, ui: &mut egui::Ui, motor: Motor) {
-        let reported = self.panels.get(&motor).and_then(registers::Panel::mode);
-        let mode = self.drives.entry(motor).or_default().mode(reported);
         ui.horizontal_wrapped(|ui| {
             for (label, action) in [("Enable", Action::Enable), ("Disable", Action::Disable)] {
-                if ui.button(label).clicked()
-                    && let Some(request) = drive::action(motor, mode, action)
-                {
-                    self.transmit(request);
+                if ui.button(label).clicked() {
+                    self.act(motor, action);
                 }
             }
             if let Some((_, f)) = self.waveform.last(motor) {
@@ -591,6 +614,18 @@ impl App {
                 ui.label("State hidden: another motor answers with the same IDs. Change MST_ID.");
             }
         });
+    }
+    fn act(&mut self, motor: Motor, action: Action) {
+        let reported = self.panels.get(&motor).and_then(registers::Panel::mode);
+        let mode = self.drives.entry(motor).or_default().mode(reported);
+        if let Some(request) = drive::action(motor, mode, action) {
+            self.transmit(request);
+            match action {
+                Action::Enable => drop(self.driven.insert(motor)),
+                Action::Disable => drop(self.driven.remove(&motor)),
+                Action::SaveZero | Action::ClearError => {}
+            }
+        }
     }
     fn registers(&mut self, ui: &mut egui::Ui, motor: Motor) {
         let panel = self.panels.entry(motor).or_default();
@@ -629,7 +664,10 @@ impl App {
         }
     }
     #[cfg(target_os = "linux")]
-    fn poll_manager(&mut self) {
+    fn poll_manager(&mut self, context: &egui::Context) {
+        if let Some(action) = self.release_link() {
+            self.manager.start(action, context.clone());
+        }
         if let Some((action, result)) = self.manager.finished() {
             self.refresh_devices();
             let name = action.link();
@@ -639,19 +677,79 @@ impl App {
                 Ok(()) => format!("{name} is {state}"),
                 Err(e) => format!("Failed: {e} · {name} is {state}"),
             };
+            if let Some(motors) = self.unconfirmed_stop.take() {
+                self.status = format!("Failed: {motors} · {}", self.status);
+            }
             if self.worker.is_none() && state == "running" {
                 self.source = Source::Interface(name.to_owned());
             }
         }
     }
+    /// Stop what this connection transmits and the motors it drives.
+    #[cfg(target_os = "linux")]
+    fn stop_for(&mut self, action: device_manager::Action) {
+        self.transmit(Transmit::Periodic(None));
+        self.transmit(Transmit::Queue(queue::Action::Stop));
+        let stopping: Vec<_> = self
+            .candidates
+            .iter()
+            .map(|c| c.motor)
+            .filter(|m| self.driven.contains(m) || self.enabled_since(*m, Duration::ZERO))
+            .collect();
+        for motor in &stopping {
+            self.act(*motor, Action::Disable);
+        }
+        self.link_change = Some(LinkChange {
+            action,
+            stopping,
+            since: self.worker.as_ref().map_or(Duration::ZERO, Worker::elapsed),
+            deadline: Instant::now() + Duration::from_millis(500),
+        });
+    }
+    #[cfg(target_os = "linux")]
+    fn enabled_since(&self, motor: Motor, since: Duration) -> bool {
+        self.waveform
+            .last(motor)
+            .is_some_and(|(time, f)| time >= since && f.state == 1)
+    }
+    /// Disconnect and hand over the pending change once the motors stopped
+    /// or failed to answer in time.
+    #[cfg(target_os = "linux")]
+    fn release_link(&mut self) -> Option<device_manager::Action> {
+        let change = self.link_change.as_ref()?;
+        let running: Vec<_> = change
+            .stopping
+            .iter()
+            .filter(|m| {
+                let answered = self.waveform.last(**m).is_some_and(|l| l.0 >= change.since);
+                !answered || self.enabled_since(**m, change.since)
+            })
+            .map(|m| format!("ESC {:03X}", m.esc.as_raw()))
+            .collect();
+        if !running.is_empty() && self.worker.is_some() && Instant::now() < change.deadline {
+            return None;
+        }
+        let change = self.link_change.take()?;
+        self.unconfirmed_stop = (!running.is_empty())
+            .then(|| format!("{} did not confirm the stop", running.join(", ")));
+        if self.worker.is_some() {
+            self.close("Closed to change the link".into());
+            self.page = Page::Devices;
+        }
+        Some(change.action)
+    }
     #[cfg(target_os = "linux")]
     fn manage_devices(&mut self, ui: &mut egui::Ui) {
-        if let Some(action) = self.manager.show(ui, &self.devices) {
+        let idle = self.link_change.is_none();
+        let requested = ui
+            .add_enabled_ui(idle, |ui| self.manager.show(ui, &self.devices))
+            .inner;
+        if let Some(action) = requested {
             if self.worker.is_some() && action.link() == self.source.channel() {
-                self.close("Closed to change the link".into());
-                self.page = Page::Devices;
+                self.stop_for(action);
+            } else {
+                self.manager.start(action, ui.ctx().clone());
             }
-            self.manager.start(action, ui.ctx().clone());
         }
     }
     fn display_options(&mut self, ui: &mut egui::Ui) {
@@ -755,7 +853,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
         #[cfg(target_os = "linux")]
-        self.poll_manager();
+        self.poll_manager(ui.ctx());
         self.zoom = ui.ctx().zoom_factor();
         if self.worker.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(40));
@@ -884,9 +982,9 @@ fn normal_launch_waits_for_an_interface_and_simulation_is_opt_in() {
 
 #[cfg(test)]
 fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(10);
     while !done(app) {
-        assert!(std::time::Instant::now() < end, "{}", app.status);
+        assert!(Instant::now() < end, "{}", app.status);
         app.poll();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -936,6 +1034,54 @@ fn discovery_reads_the_target_and_an_id_change_keeps_it_selected() {
     assert_eq!(after.esc.as_raw(), 5, "{}", app.status);
     assert!(app.panels.contains_key(&after) && !app.panels.contains_key(&before));
     assert_eq!(app.candidates[0].motor, after);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_link_change_stops_the_motor_before_disconnecting() {
+    let mut app = App::new(Source::Simulation);
+    discover(&mut app);
+    let motor = app.selected.unwrap();
+    app.act(motor, Action::Enable);
+    wait(&mut app, |app| app.enabled_since(motor, Duration::ZERO));
+    let action = device_manager::Action::Down {
+        name: "simulator".into(),
+    };
+    app.stop_for(action.clone());
+    assert!(app.worker.is_some());
+    let end = Instant::now() + Duration::from_secs(5);
+    let released = loop {
+        app.poll();
+        if let Some(action) = app.release_link() {
+            break action;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(released, action);
+    assert!(app.worker.is_none());
+    assert_eq!(app.unconfirmed_stop, None);
+    assert_eq!(app.waveform.last(motor).unwrap().1.state, 0);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_motor_that_stays_silent_is_reported_after_the_deadline() {
+    let mut app = App::new(Source::Simulation);
+    discover(&mut app);
+    let silent = Motor {
+        esc: can::StandardId::new(0x55).unwrap(),
+        ..app.selected.unwrap()
+    };
+    app.candidates[0].motor = silent;
+    app.act(silent, Action::Enable);
+    app.stop_for(device_manager::Action::Down {
+        name: "simulator".into(),
+    });
+    assert!(app.release_link().is_none());
+    app.link_change.as_mut().unwrap().deadline = Instant::now();
+    assert!(app.release_link().is_some());
+    assert!(app.unconfirmed_stop.unwrap().contains("ESC 055"));
 }
 
 #[cfg(all(test, target_os = "linux"))]
