@@ -56,6 +56,7 @@ mod layout;
 pub use layout::{Encoding, FEEDBACK, Field, Scale};
 mod registers;
 pub use registers::{Bound, InvalidValue, Kind, REGISTERS, Range, Register, RegisterWrite};
+pub mod maintenance;
 pub mod v0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
