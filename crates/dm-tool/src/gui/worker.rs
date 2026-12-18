@@ -1,7 +1,9 @@
 use super::queue::{Action as QueueAction, Playback};
 use crate::simulator::{Profile, Simulator};
 use can::{Channel, Frame, Reception, TransportError};
-use dm_motor::{BatchRow, Candidate, Controller, Discovery, Motor, RegisterWrite, Traffic};
+use dm_motor::{
+    BatchRow, Candidate, Controller, Detection, Discovery, Motor, RegisterWrite, Traffic,
+};
 use std::{
     collections::VecDeque,
     sync::{
@@ -16,6 +18,7 @@ use std::{
 /// Exchanges that wait for replies. They run one at a time.
 pub(super) enum Command {
     Discover,
+    Detect(Motor),
     Read(Motor),
     Write(Motor, Vec<RegisterWrite>),
     Save(Motor),
@@ -39,6 +42,7 @@ pub(super) enum ResultEvent {
     Queue(bool, bool, String),
     Periodic(bool, String),
     Found(Vec<Candidate>),
+    Detected(Detection),
     Batch {
         motor: Motor,
         /// The IDs in effect after the batch.
@@ -218,6 +222,10 @@ fn execute<C: Channel, L: FnMut(Traffic)>(
         Command::Discover => match Discovery::scan(bus.channel(), local_peers, quiet) {
             Ok(scan) => ResultEvent::Found(scan.candidates().to_vec()),
             Err(e) => ResultEvent::Failed(e.to_string()),
+        },
+        Command::Detect(motor) => match bus.detect(motor, quiet) {
+            Ok(detection) => ResultEvent::Detected(detection),
+            Err(e) => ResultEvent::Failed(format!("protocol detection: {e}")),
         },
         Command::Read(motor) => ResultEvent::Batch {
             motor,

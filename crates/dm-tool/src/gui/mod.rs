@@ -3,13 +3,14 @@ mod appearance;
 #[cfg(target_os = "linux")]
 mod devices;
 mod drive;
+mod protocol;
 mod queue;
 mod registers;
 mod waveform;
 mod worker;
 
 use can::{Id, Origin};
-use dm_motor::{Action, Candidate, Motor, Traffic, state_text};
+use dm_motor::{Action, Candidate, Detection, Motor, Traffic, state_text};
 use eframe::egui::{self, ScrollArea};
 use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
 use worker::{Command, Link, Record, ResultEvent, Transmit, Worker};
@@ -134,6 +135,8 @@ struct App {
     connected: bool,
     busy: bool,
     panels: HashMap<Motor, registers::Panel>,
+    /// Kept for the connection like DMTool's cached detection result.
+    protocols: HashMap<Motor, Detection>,
     drives: HashMap<Motor, drive::Drive>,
     waveform: waveform::Waveform,
     streaming: bool,
@@ -165,6 +168,7 @@ impl App {
             connected: false,
             busy: false,
             panels: HashMap::new(),
+            protocols: HashMap::new(),
             drives: HashMap::new(),
             waveform: Default::default(),
             streaming: false,
@@ -312,6 +316,7 @@ impl App {
         let mut closed = None;
         let mut renamed = None;
         let mut selected = false;
+        let mut detected = None;
         while let Ok(result) = worker.results.try_recv() {
             match result {
                 ResultEvent::Periodic(active, status) => {
@@ -345,6 +350,16 @@ impl App {
                         self.page = Page::Registers;
                     }
                 }
+                ResultEvent::Detected(detection) => {
+                    self.busy = false;
+                    self.status = format!(
+                        "ESC {:03X}: {}",
+                        detection.motor.esc.as_raw(),
+                        protocol::describe(&detection).0
+                    );
+                    detected = Some(detection.motor);
+                    self.protocols.insert(detection.motor, detection);
+                }
                 ResultEvent::Batch { motor, now, rows } => {
                     self.busy = false;
                     self.batch_active = false;
@@ -375,6 +390,9 @@ impl App {
         }
         if let Some(reason) = closed {
             self.close(format!("Disconnected: {reason}"));
+        } else if let Some(motor) = detected.filter(|m| Some(*m) == self.selected) {
+            // 検出中に描画された空の表があっても読み出す。
+            self.submit(Command::Read(motor));
         } else if selected {
             self.read_unknown_target();
         }
@@ -387,6 +405,10 @@ impl App {
         if self.selected == Some(from) {
             self.selected = Some(to);
         }
+        if let Some(mut detection) = self.protocols.remove(&from) {
+            detection.motor = to;
+            self.protocols.insert(to, detection);
+        }
         if let Some(panel) = self.panels.remove(&from) {
             self.panels.insert(to, panel);
         }
@@ -397,11 +419,14 @@ impl App {
             self.transmit(Transmit::Periodic(None));
         }
     }
+    /// Detect the protocol, then read the registers, of a new target.
     fn read_unknown_target(&mut self) {
-        if let Some(motor) = self.selected
-            && !self.busy
-            && !self.panels.contains_key(&motor)
-        {
+        let Some(motor) = self.selected.filter(|_| !self.busy) else {
+            return;
+        };
+        if !self.protocols.contains_key(&motor) {
+            self.submit(Command::Detect(motor));
+        } else if !self.panels.contains_key(&motor) {
             self.submit(Command::Read(motor));
         }
     }
@@ -414,6 +439,7 @@ impl App {
     fn submit(&mut self, command: Command) {
         let status = match command {
             Command::Discover => "Scanning IDs 00–7F",
+            Command::Detect(_) => "Detecting protocol",
             Command::Read(_) => "Reading registers",
             Command::Write(..) => "Writing registers",
             Command::Save(_) => "Saving parameters",
@@ -488,6 +514,7 @@ impl App {
                         (Profile::Dm3520, "One DM3520"),
                         (Profile::Shared, "Two motors, one master ID"),
                         (Profile::Distinct, "Two motors, separate master IDs"),
+                        (Profile::V0, "One V0 motor"),
                     ] {
                         ui.radio_value(&mut self.profile, profile, label);
                     }
@@ -561,6 +588,9 @@ impl App {
             self.read_unknown_target();
         }
         if let Some(motor) = self.selected {
+            if let Some(detection) = self.protocols.get(&motor) {
+                protocol::show(ui, detection);
+            }
             self.motor_state(ui, motor);
         }
     }
