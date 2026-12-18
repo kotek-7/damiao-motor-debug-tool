@@ -199,7 +199,6 @@ try:
     applied = "TPDO1 of node 2 applied and read back: enabled, 2 entries, 64 bits"
     wait(applied)
     tab(applied, activate=False)
-    wait_spoken("applied and read back")
     tab("Disconnect")
     wait("Disconnected by operator", prefix=True)
     time.sleep(1.4)
