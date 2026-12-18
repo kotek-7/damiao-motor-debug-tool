@@ -110,6 +110,19 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 | **Increase ID each pass** | IDを指定の幅で増やし、終わりのIDを超えると元に戻る |
 | **Write pass number into data** | データの先頭に、0から始まる巡回数を下位バイトから書く |
 
+### CANopenのノードを操作する
+
+**CANopen** で **Node ID** を選び、EDSのパスを入れて <kbd>Load EDS</kbd> を押すと、オブジェクト辞書が並びます。ノードが0x1021にEDSを持っていれば <kbd>Read EDS from node</kbd> でも開けます。項目を選ぶと、SDOのindex、sub-index、型が入ります。
+
+| 画面 | できること |
+|---|---|
+| **SDO** | 型とバイト順を選んで読み書きする。5バイト以上は分割転送になる。<kbd>Read object</kbd> は選んだオブジェクトの全項目を読む |
+| **Network** | ハートビートとブートアップから各ノードのNMT状態が分かる。1台または全台（node ID 0）へNMT指令を送り、任意のCOB-IDとDLCのフレームも送れる |
+| **PDO mapping** | RPDO・TPDOの1～4に、辞書の項目をドラッグするか選んで <kbd>Add selected entry</kbd> で割り当てる。8バイトを超えると理由を示し、送信しない。<kbd>Apply to node</kbd> の後に読み直して順序と幅を照合する |
+| **Motor** | 公式DMToolと同じく0x2002へ有効・無効・ゼロ点保存・エラー解除と指令値を書く。EDSが0x2002のsub 1～7を書込可能と定義しているときに使える |
+
+ノードの中断はコードと意味で、1秒以内に応答がなければ中断を送ってタイムアウトとして示します。SDOの応答はCOB-IDで照合するので、同じリンクのモーターの応答とは混ざりません。
+
 ## ログを復号する
 
 手元のログにある応答フレームは、CANにつながず1行で読めます。
