@@ -149,14 +149,15 @@ mod tests {
             let mut app = App::new(Source::Simulation);
             app.profile = profile;
             app.connect();
-            wait(&mut app, |app| app.connected);
-            app.submit(Command::Discover);
-            wait(&mut app, |app| app.selected.is_some());
-            let motor = app.selected.unwrap();
-            app.panels.entry(motor).or_default();
-            wait(&mut app, |app| !app.busy);
-            assert_eq!(describe(&app.protocols[&motor]).0, headline);
-            assert!(app.panels[&motor].limits().is_some(), "{}", app.status);
+            wait(&mut app, |app| app.connected());
+            app.only_mut().submit(Command::Discover);
+            wait(&mut app, |app| app.target().is_some());
+            let motor = app.target().unwrap();
+            app.only_mut().panels.entry(motor).or_default();
+            wait(&mut app, |app| !app.only().busy);
+            let c = app.only();
+            assert_eq!(describe(&c.protocols[&motor]).0, headline);
+            assert!(c.panels[&motor].limits().is_some(), "{}", c.status);
         }
     }
 }

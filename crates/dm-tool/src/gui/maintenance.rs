@@ -690,12 +690,13 @@ mod tests {
         let mut app = App::new(Source::Simulation);
         app.profile = profile;
         app.connect();
-        wait(&mut app, |app| app.connected);
-        app.submit(Command::Discover);
-        wait(&mut app, |app| app.selected.is_some());
-        let motor = app.selected.unwrap();
+        wait(&mut app, |app| app.connected());
+        app.only_mut().submit(Command::Discover);
+        wait(&mut app, |app| app.target().is_some());
+        let motor = app.target().unwrap();
         wait(&mut app, |app| {
-            !app.busy && app.protocols.contains_key(&motor) && app.panels.contains_key(&motor)
+            let c = app.only();
+            !c.busy && c.protocols.contains_key(&motor) && c.panels.contains_key(&motor)
         });
         app.page = Page::Maintenance;
         (app, motor)
@@ -726,11 +727,16 @@ mod tests {
     #[test]
     fn identification_runs_on_the_worker_and_shows_its_values() {
         let (mut app, motor) = connect(Profile::V0);
-        app.start_maintenance(motor, Task::Identify(Pair(1, 0)));
-        assert!(app.busy);
-        wait(&mut app, |app| !app.busy);
-        let panel = &app.maintenance[&motor];
-        assert!(matches!(panel.identified, Some(Ok(_))), "{}", app.status);
+        app.only_mut()
+            .start_maintenance(motor, Task::Identify(Pair(1, 0)));
+        assert!(app.only().busy);
+        wait(&mut app, |app| !app.only().busy);
+        let panel = &app.only().maintenance[&motor];
+        assert!(
+            matches!(panel.identified, Some(Ok(_))),
+            "{}",
+            app.only().status
+        );
     }
 
     #[test]
@@ -739,38 +745,41 @@ mod tests {
         let mut bytes = vec![0; 200_000];
         bytes[60..69].copy_from_slice(b"SIM-MOTOR");
         let image = Image::new(bytes).unwrap();
-        app.start_maintenance(motor, Task::Update(Side::Normal(Pair(1, 0)), image));
+        app.only_mut()
+            .start_maintenance(motor, Task::Update(Side::Normal(Pair(1, 0)), image));
         wait(&mut app, |app| {
-            app.maintenance[&motor]
+            app.only().maintenance[&motor]
                 .running
                 .as_ref()
                 .is_some_and(|r| r.phase == "Writing")
         });
-        app.cancel_maintenance();
+        app.only_mut().cancel("Cancelling");
         wait(&mut app, |app| {
-            !app.busy && app.protocols.contains_key(&motor)
+            !app.only().busy && app.only().protocols.contains_key(&motor)
         });
-        let Some(Err(e)) = &app.maintenance[&motor].firmware else {
-            panic!("{}", app.status)
+        let Some(Err(e)) = &app.only().maintenance[&motor].firmware else {
+            panic!("{}", app.only().status)
         };
         assert!(e.starts_with("cancelled at “Writing”"), "{e}");
         // Left in the bootloader, the motor now offers only the update.
-        assert_eq!(offer(app.protocols.get(&motor)), Offer::V0Boot);
+        assert_eq!(offer(app.only().protocols.get(&motor)), Offer::V0Boot);
     }
 
     #[test]
     fn a_disconnect_during_an_update_is_never_a_success() {
         let (mut app, motor) = connect(Profile::Dm3520);
         let image = Image::new(vec![1; 300_000]).unwrap();
-        app.start_maintenance(motor, Task::UpdateLegacy(image));
+        app.only_mut()
+            .start_maintenance(motor, Task::UpdateLegacy(image));
         wait(&mut app, |app| {
-            app.maintenance[&motor]
+            app.only().maintenance[&motor]
                 .running
                 .as_ref()
                 .is_some_and(|r| r.phase == "Writing")
         });
-        app.close("Disconnected by operator".into());
-        let Some(Err(e)) = &app.maintenance[&motor].firmware else {
+        let c = app.only_mut();
+        c.close("Disconnected by operator", &mut Default::default());
+        let Some(Err(e)) = &c.maintenance[&motor].firmware else {
             panic!()
         };
         assert!(e.contains("result is unknown"), "{e}");

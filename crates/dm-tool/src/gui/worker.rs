@@ -10,7 +10,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender, TryRecvError},
     },
     thread,
@@ -70,12 +70,28 @@ pub(super) enum Link {
     Simulator(Profile),
     Interface { name: String, index: Option<u32> },
 }
+/// Frames counted by the worker since it opened the link.
+#[derive(Default)]
+pub(super) struct Counters {
+    /// Accepted by the link for transmission.
+    pub sent: AtomicU64,
+    /// Rejected by the link or not sent before the deadline.
+    pub failed: AtomicU64,
+    /// Received from other nodes. Own echoes are not counted.
+    pub received: AtomicU64,
+}
+impl Counters {
+    pub fn snapshot(&self) -> [u64; 3] {
+        [&self.sent, &self.failed, &self.received].map(|n| n.load(Ordering::Relaxed))
+    }
+}
 pub(super) struct Worker {
     pub commands: SyncSender<Command>,
     pub transmit: Sender<Transmit>,
     pub results: Receiver<ResultEvent>,
     pub records: Receiver<Record>,
     pub dropped: Arc<AtomicUsize>,
+    pub counters: Arc<Counters>,
     closed: Arc<AtomicBool>,
     pub cancel_batch: Arc<AtomicBool>,
     started: Instant,
@@ -99,8 +115,14 @@ impl Worker {
         self.started.elapsed()
     }
 
+    #[cfg(test)]
     pub fn open(link: Link) -> Self {
-        let started = Instant::now();
+        Self::open_at(link, Instant::now())
+    }
+
+    /// Records are timed from `started`, so that workers opened at
+    /// different times share one clock.
+    pub fn open_at(link: Link, started: Instant) -> Self {
         let (commands, command_rx) = mpsc::sync_channel(1);
         let (transmit, transmit_rx) = mpsc::channel();
         let (tx, results) = mpsc::channel();
@@ -111,6 +133,8 @@ impl Worker {
         let stop = Arc::clone(&closed);
         let cancel_batch = Arc::new(AtomicBool::new(false));
         let cancel = cancel_batch.clone();
+        let counters = Arc::new(Counters::default());
+        let count = Arc::clone(&counters);
         let thread = thread::spawn(move || {
             let log = |traffic| {
                 let elapsed = started.elapsed();
@@ -124,6 +148,7 @@ impl Worker {
                 results: &tx,
                 stop: &stop,
                 cancel: &cancel,
+                counters: &count,
             };
             let result = match link {
                 Link::Simulator(profile) => run(Simulator::new(profile), true, control, log),
@@ -151,6 +176,7 @@ impl Worker {
             results,
             records,
             dropped,
+            counters,
             closed,
             cancel_batch,
             started,
@@ -171,6 +197,7 @@ struct Control<'a> {
     results: &'a Sender<ResultEvent>,
     stop: &'a AtomicBool,
     cancel: &'a AtomicBool,
+    counters: &'a Counters,
 }
 
 /// The link stays usable after these errors.
@@ -414,6 +441,17 @@ impl<C: Channel, L: FnMut(Traffic)> Session<'_, C, L> {
         [once, periodic, queue].into_iter().flatten().min()
     }
 }
+impl<C: Channel, L: FnMut(Traffic)> Session<'_, C, L> {
+    fn received(&mut self, rx: &Reception) {
+        if rx.origin != can::Origin::OwnEcho {
+            self.control
+                .counters
+                .received
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        (self.log)(Traffic::Received(rx.clone()));
+    }
+}
 impl<C: Channel, L: FnMut(Traffic)> Channel for Session<'_, C, L> {
     fn validate_transmit(&self, f: &Frame) -> Result<(), TransportError> {
         self.channel.validate_transmit(f)
@@ -423,13 +461,18 @@ impl<C: Channel, L: FnMut(Traffic)> Channel for Session<'_, C, L> {
         let result = self.channel.try_receive();
         let rx = self.keep(result)?;
         if let Some(rx) = &rx {
-            (self.log)(Traffic::Received(rx.clone()));
+            self.received(rx);
         }
         Ok(rx)
     }
     fn send(&mut self, f: &Frame, deadline: Instant) -> Result<(), TransportError> {
         self.check()?;
         let result = self.channel.send(f, deadline);
+        let counter = match result {
+            Ok(()) => &self.control.counters.sent,
+            Err(_) => &self.control.counters.failed,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
         self.keep(result)?;
         (self.log)(Traffic::Submitted(f.clone()));
         Ok(())
@@ -449,7 +492,7 @@ impl<C: Channel, L: FnMut(Traffic)> Channel for Session<'_, C, L> {
                 Err(TransportError::Timeout) => {}
                 result => {
                     let rx = self.keep(result)?;
-                    (self.log)(Traffic::Received(rx.clone()));
+                    self.received(&rx);
                     return Ok(rx);
                 }
             }

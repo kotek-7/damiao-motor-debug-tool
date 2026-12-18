@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     io,
     path::Path,
+    rc::Rc,
 };
 
 const LIMIT: usize = 100_000;
@@ -25,7 +26,13 @@ const COLUMNS: [&str; 11] = [
     "esi",
     "data_hex",
 ];
-fn cells(r: &Record, channel: &str) -> [String; 11] {
+/// A record and the channel it passed.
+struct Row {
+    channel: Rc<str>,
+    record: Record,
+}
+fn cells(row: &Row) -> [String; 11] {
+    let r = &row.record;
     let (dir, f) = parts(r);
     let (ext, id) = identifier(f.id());
     let (brs, esi) = match f.format() {
@@ -34,7 +41,7 @@ fn cells(r: &Record, channel: &str) -> [String; 11] {
     };
     [
         r.elapsed.as_nanos().to_string(),
-        channel.into(),
+        row.channel.to_string(),
         dir.into(),
         format!("{id:X}"),
         if ext {
@@ -76,8 +83,27 @@ fn format(f: &Frame) -> &'static str {
         Format::Fd { .. } => "FD",
     }
 }
+/// One line for the clipboard.
+fn row_text(row: &Row) -> String {
+    let (dir, frame) = parts(&row.record);
+    let (extended, id) = identifier(frame.id());
+    let id = if extended {
+        format!("{id:08X}")
+    } else {
+        format!("{id:03X}")
+    };
+    format!(
+        "{:>7} ms  {}  {dir:<10} {id}  {:?} DLC {}  {}",
+        row.record.elapsed.as_millis(),
+        row.channel,
+        frame.format(),
+        frame.dlc(),
+        super::super::hex(frame.data())
+    )
+}
 #[derive(Default, PartialEq, Clone)]
 struct Filter {
+    channel: String,
     direction: String,
     kind: String,
     id: String,
@@ -86,10 +112,11 @@ struct Filter {
     flag: String,
 }
 impl Filter {
-    fn matches(&self, r: &Record) -> bool {
-        let (dir, f) = parts(r);
+    fn matches(&self, row: &Row) -> bool {
+        let (dir, f) = parts(&row.record);
         let (ext, n) = identifier(f.id());
-        (self.direction.is_empty() || self.direction == dir)
+        (self.channel.is_empty() || *self.channel == *row.channel)
+            && (self.direction.is_empty() || self.direction == dir)
             && (self.kind.is_empty() || self.kind == format(f))
             && (self.id.is_empty()
                 || u32::from_str_radix(super::super::digits(&self.id), 16) == Ok(n))
@@ -105,16 +132,15 @@ impl Filter {
 }
 #[derive(Default)]
 pub(super) struct Analyzer {
-    records: VecDeque<Record>,
+    records: VecDeque<Row>,
+    channels: BTreeSet<Rc<str>>,
     visible: VecDeque<u64>,
     selected: BTreeSet<u64>,
     first: u64,
     filter: Filter,
     path: String,
     status: String,
-    counts: [u64; 4],
     omitted: [bool; 11],
-    baseline: [u64; 4],
 }
 impl Analyzer {
     #[cfg(test)]
@@ -122,9 +148,23 @@ impl Analyzer {
         self.records
             .iter()
             .rev()
+            .map(|r| &r.record)
             .find(|r| matches!(&r.traffic, Traffic::Received(rx) if rx.origin != Origin::OwnEcho))
     }
-    pub fn push(&mut self, r: Record) {
+    /// The names of the channels in the history.
+    pub fn channels(&self) -> impl Iterator<Item = &str> {
+        self.channels.iter().map(|c| &**c)
+    }
+    pub fn push(&mut self, channel: &str, record: Record) {
+        let channel = match self.channels.get(channel) {
+            Some(name) => Rc::clone(name),
+            None => {
+                let name: Rc<str> = channel.into();
+                self.channels.insert(Rc::clone(&name));
+                name
+            }
+        };
+        let r = Row { channel, record };
         if self.records.len() == LIMIT {
             self.records.pop_front();
             if self.visible.front() == Some(&self.first) {
@@ -133,15 +173,6 @@ impl Analyzer {
             self.selected.remove(&self.first);
             self.first += 1;
         }
-        let slot = match &r.traffic {
-            Traffic::Submitted(_) => 0,
-            Traffic::Received(rx) => match rx.origin {
-                Origin::OwnEcho => 1,
-                Origin::LocalPeer => 2,
-                Origin::Bus => 3,
-            },
-        };
-        self.counts[slot] += 1;
         if self.filter.matches(&r) {
             self.visible
                 .push_back(self.first + self.records.len() as u64);
@@ -159,10 +190,10 @@ impl Analyzer {
         self.selected
             .retain(|s| self.visible.binary_search(s).is_ok());
     }
-    fn record(&self, seq: u64) -> &Record {
+    fn record(&self, seq: u64) -> &Row {
         &self.records[(seq - self.first) as usize]
     }
-    fn write_csv(&self, out: impl io::Write, channel: &str) -> io::Result<()> {
+    fn write_csv(&self, out: impl io::Write) -> io::Result<()> {
         let mut w = csv::Writer::from_writer(out);
         w.write_record(
             COLUMNS
@@ -173,7 +204,7 @@ impl Analyzer {
         )?;
         for &n in &self.visible {
             w.write_record(
-                cells(self.record(n), channel)
+                cells(self.record(n))
                     .into_iter()
                     .enumerate()
                     .filter(|(i, _)| !self.omitted[*i])
@@ -182,7 +213,7 @@ impl Analyzer {
         }
         w.flush()
     }
-    pub(super) fn export(&self, path: &Path, channel: &str) -> io::Result<()> {
+    pub(super) fn export(&self, path: &Path) -> io::Result<()> {
         if self.omitted.iter().all(|v| *v) {
             return Err(io::Error::other("choose at least one column"));
         }
@@ -202,7 +233,7 @@ impl Analyzer {
                         .map_err(io::Error::other)?;
                 }
                 for (row, &seq) in self.visible.iter().enumerate() {
-                    let fields = cells(self.record(seq), channel);
+                    let fields = cells(self.record(seq));
                     for (col, &index) in columns.iter().enumerate() {
                         // Keep exact timestamps, leading zeros and identifiers as text.
                         sheet
@@ -215,13 +246,13 @@ impl Analyzer {
                 .extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
             {
-                self.write_csv(out, channel)
+                self.write_csv(out)
             } else {
                 Err(io::Error::other("choose .csv or .xlsx"))
             }
         })
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, channel: &str, dropped: usize) {
+    pub fn show(&mut self, ui: &mut egui::Ui, dropped: usize) {
         ui.label(format!(
             "{} of {} records · {} dropped · {} evicted",
             self.visible.len(),
@@ -232,6 +263,7 @@ impl Analyzer {
         if self.filter != Filter::default() {
             ui.horizontal_wrapped(|ui| {
                 for (label, value) in [
+                    ("Channel", &self.filter.channel),
                     ("Direction", &self.filter.direction),
                     ("Frame", &self.filter.kind),
                     ("ID (hex)", &self.filter.id),
@@ -253,8 +285,11 @@ impl Analyzer {
             let old = self.filter.clone();
             // 狭い画面や拡大表示でも、項目名と入力欄の対応を崩さない。
             let pairs = if ui.available_width() >= 520. { 2 } else { 1 };
+            let channels: Vec<String> = self.channels().map(str::to_owned).collect();
+            let channels: Vec<&str> = channels.iter().map(String::as_str).collect();
             egui::Grid::new("traffic_filters").show(ui, |ui| {
                 let selections = [
+                    ("Channel", &mut self.filter.channel, &channels[..]),
                     (
                         "Direction",
                         &mut self.filter.direction,
@@ -313,7 +348,7 @@ impl Analyzer {
                 ui.ctx().copy_text(
                     self.selected
                         .iter()
-                        .map(|n| super::record_text(self.record(*n)))
+                        .map(|n| row_text(self.record(*n)))
                         .collect::<Vec<_>>()
                         .join("\n"),
                 );
@@ -329,7 +364,7 @@ impl Analyzer {
             ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
             let ready = !self.path.is_empty() && self.omitted.iter().any(|v| !*v);
             if appearance::button(ui, ready, icon::EXPORT, "Export filtered traffic").clicked() {
-                self.status = match self.export(Path::new(&self.path), channel) {
+                self.status = match self.export(Path::new(&self.path)) {
                     Ok(()) => format!("Exported {} records", self.visible.len()),
                     Err(e) => format!("Export failed: {e}"),
                 };
@@ -337,21 +372,19 @@ impl Analyzer {
             if !self.status.is_empty() {
                 ui.label(&self.status);
             }
-            let [sent, echo, local, bus] =
-                std::array::from_fn(|i| self.counts[i] - self.baseline[i]);
-            ui.label(format!(
-                "Captured TX {sent} · echo {echo} · local RX {local} · bus RX {bus}"
-            ));
-            if ui.button("Reset traffic statistics").clicked() {
-                self.baseline = self.counts;
-            }
         });
+        let width = self
+            .channels()
+            .map(|c| c.chars().count())
+            .max()
+            .unwrap_or(0);
+        let width = width.max("Channel".len());
         egui::ScrollArea::horizontal()
             .id_salt("traffic_columns")
             .show(ui, |ui| {
                 ui.monospace(format!(
-                    "{:>9}  {:<10} {:<8} {:<10} {:>3}  {}",
-                    "Time (ms)", "Direction", "ID (hex)", "Frame", "DLC", "Data (hex)"
+                    "{:>9}  {:<width$}  {:<10} {:<8} {:<10} {:>3}  {}",
+                    "Time (ms)", "Channel", "Direction", "ID (hex)", "Frame", "DLC", "Data (hex)"
                 ));
                 ui.spacing_mut().item_spacing.y = 0.;
                 let row = ui.spacing().interact_size.y;
@@ -362,7 +395,8 @@ impl Analyzer {
                     .show_rows(ui, row, self.visible.len(), |ui, range| {
                         for i in range {
                             let seq = self.visible[i];
-                            let record = self.record(seq);
+                            let row = self.record(seq);
+                            let record = &row.record;
                             let (direction, frame) = parts(record);
                             let (extended, id) = identifier(frame.id());
                             let id = if extended {
@@ -380,8 +414,9 @@ impl Analyzer {
                                 }
                             }
                             let text = format!(
-                                "{:>9}  {direction:<10} {id:<8} {kind:<10} {:>3}  {}",
+                                "{:>9}  {:<width$}  {direction:<10} {id:<8} {kind:<10} {:>3}  {}",
                                 record.elapsed.as_millis(),
+                                row.channel,
                                 frame.dlc(),
                                 super::super::hex(frame.data())
                             );
@@ -413,19 +448,38 @@ mod tests {
         }
     }
     #[test]
+    fn rows_keep_their_channel_and_filter_by_it() {
+        let mut a = Analyzer::default();
+        let frame = || Frame::classic(StandardId::ZERO, &[]).unwrap();
+        a.push("can0", record(frame()));
+        a.push("can1", record(frame()));
+        a.push("can0", record(frame()));
+        assert_eq!(a.channels().collect::<Vec<_>>(), ["can0", "can1"]);
+        a.filter.channel = "can1".into();
+        a.refilter();
+        assert_eq!(a.visible.len(), 1);
+        let mut data = vec![];
+        a.write_csv(&mut data).unwrap();
+        let text = String::from_utf8(data).unwrap();
+        assert!(text.lines().nth(1).unwrap().starts_with("1000000,can1,"));
+    }
+    #[test]
     fn spreadsheet_selected_columns_round_trip_without_formula_conversion() {
         use calamine::{Reader, open_workbook_auto};
         let mut a = Analyzer::default();
-        a.push(record(Frame::classic(StandardId::MAX, &[0, 1]).unwrap()));
-        a.push(record(Frame::remote(StandardId::MAX, 8).unwrap()));
+        a.push(
+            "=1+2",
+            record(Frame::classic(StandardId::MAX, &[0, 1]).unwrap()),
+        );
+        a.push("=1+2", record(Frame::remote(StandardId::MAX, 8).unwrap()));
         a.omitted.fill(true);
         for i in [1, 5, 10] {
             a.omitted[i] = false;
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("traffic.xlsx");
-        a.export(&path, "=1+2").unwrap();
-        assert!(a.export(&path, "other").is_err());
+        a.export(&path).unwrap();
+        assert!(a.export(&path).is_err());
         let mut book = open_workbook_auto(path).unwrap();
         let values = book.worksheet_range_at(0).unwrap().unwrap();
         let rows: Vec<Vec<_>> = values
@@ -443,20 +497,21 @@ mod tests {
         let sheet = book.sheet_names()[0].clone();
         assert!(book.worksheet_formula(&sheet).unwrap().is_empty());
         a.omitted.fill(true);
-        assert!(a.export(&dir.path().join("empty.csv"), "x").is_err());
+        assert!(a.export(&dir.path().join("empty.csv")).is_err());
     }
     #[test]
     fn filter_export_and_eviction_keep_order_and_rtr_semantics() {
         let mut a = Analyzer::default();
         let id = StandardId::new(1).unwrap();
         for _ in 0..LIMIT {
-            a.push(record(Frame::classic(id, &[]).unwrap()));
+            a.push("test,channel", record(Frame::classic(id, &[]).unwrap()));
         }
         a.selected.insert(0);
-        a.push(record(Frame::remote(id, 8).unwrap()));
-        a.push(record(
-            Frame::fd(ExtendedId::new(1).unwrap(), &[1; 12], true, false).unwrap(),
-        ));
+        a.push("test,channel", record(Frame::remote(id, 8).unwrap()));
+        a.push(
+            "test,channel",
+            record(Frame::fd(ExtendedId::new(1).unwrap(), &[1; 12], true, false).unwrap()),
+        );
         assert_eq!(a.first, 2);
         assert!(a.selected.is_empty());
         assert_eq!(a.records.len(), LIMIT);
@@ -466,7 +521,7 @@ mod tests {
         a.refilter();
         assert_eq!(a.visible.len(), 1);
         let mut data = vec![];
-        a.write_csv(&mut data, "test,channel").unwrap();
+        a.write_csv(&mut data).unwrap();
         let row = csv::Reader::from_reader(&data[..])
             .records()
             .next()
