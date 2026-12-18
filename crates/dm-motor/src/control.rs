@@ -128,8 +128,8 @@ impl Motor {
     }
 
     /// None if the mode offset leaves the 11-bit identifier range.
-    fn control_id(self, mode: Mode) -> Option<StandardId> {
-        StandardId::new(self.esc.as_raw() + 0x100 * (mode as u16 - 1))
+    pub fn control_id(self, mode: Mode) -> Option<StandardId> {
+        StandardId::new(self.esc.as_raw() + mode.id_offset())
     }
 
     pub fn command(self, setpoint: Setpoint, limits: Limits) -> Option<Frame> {
@@ -172,12 +172,7 @@ impl Motor {
 
     pub fn action(self, mode: Mode, action: Action) -> Option<Frame> {
         let mut data = [0xff; 8];
-        data[7] = match action {
-            Action::Enable => 0xfc,
-            Action::Disable => 0xfd,
-            Action::SaveZero => 0xfe,
-            Action::ClearError => 0xfb,
-        };
+        data[7] = action.code();
         Frame::classic(self.control_id(mode)?, &data).ok()
     }
 }

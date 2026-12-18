@@ -48,9 +48,11 @@ pub use controller::{Controller, ReadError, Traffic};
 mod discovery;
 pub use discovery::{Candidate, Discovery};
 mod feedback;
-pub use feedback::{Feedback, FeedbackError, state_text};
+pub use feedback::{Feedback, FeedbackError, STATES, state_text};
+mod layout;
+pub use layout::{Encoding, FEEDBACK, Field, Scale};
 mod registers;
-pub use registers::{InvalidValue, Kind, REGISTERS, Register, RegisterWrite};
+pub use registers::{Bound, InvalidValue, Kind, REGISTERS, Range, Register, RegisterWrite};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Motor {

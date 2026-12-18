@@ -57,3 +57,21 @@ fn rejects_unrelated_and_malformed_replies() {
         );
     }
 }
+
+#[test]
+fn ranges_shown_match_the_values_writes_accept() {
+    use dm_motor::{REGISTERS, Register, RegisterWrite};
+    let range = |rid| Register::find(rid).unwrap().range().map(|r| r.to_string());
+    assert_eq!(range(0).as_deref(), Some("(10, ∞)"));
+    assert_eq!(range(2).as_deref(), Some("[80, 200)"));
+    assert_eq!(range(5).as_deref(), Some("(−∞, 0)"));
+    assert_eq!(range(10).as_deref(), Some("[1, 7]"));
+    assert_eq!(range(13), None);
+    for register in REGISTERS.iter().filter(|r| r.writable) {
+        let range = register.range().unwrap();
+        for bound in [range.low, range.high].into_iter().flatten() {
+            let accepted = RegisterWrite::parse(register.rid, &bound.value.to_string()).is_ok();
+            assert_eq!(accepted, bound.inclusive, "RID {}", register.rid);
+        }
+    }
+}

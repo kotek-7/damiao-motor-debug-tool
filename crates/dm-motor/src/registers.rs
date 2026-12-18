@@ -101,31 +101,83 @@ impl Register {
         }
     }
 
-    fn accepts_f32(&self, v: f32) -> bool {
-        v.is_finite()
-            && match self.rid {
-                0 => v > 10.,
-                1 | 25..=28 | 39 | 40 => v >= 0.,
-                2 => (80.0..200.).contains(&v),
-                3 => v > 0. && v < 1.,
-                4 | 6 | 21..=23 => v > 0.,
-                5 => v < 0.,
-                24 | 33 => (100.0..=10000.).contains(&v),
-                30 => v > 0. && v <= 1.,
-                31 => (1.0..=30.).contains(&v),
-                32 => v > 0. && v < 500.,
-                34 => v > 0. && v <= 10000.,
-                _ => true,
-            }
+    /// The values a write accepts. Read-only registers have no range.
+    pub fn range(&self) -> Option<Range> {
+        let (low, high) = match (self.writable, self.kind, self.rid) {
+            (false, ..) => return None,
+            (_, F32, 0) => (open(10.), None),
+            (_, F32, 1 | 25..=28 | 39 | 40) => (closed(0.), None),
+            (_, F32, 2) => (closed(80.), open(200.)),
+            (_, F32, 3) => (open(0.), open(1.)),
+            (_, F32, 4 | 6 | 21..=23) => (open(0.), None),
+            (_, F32, 5) => (None, open(0.)),
+            (_, F32, 24 | 33) => (closed(100.), closed(10000.)),
+            (_, F32, 30) => (open(0.), closed(1.)),
+            (_, F32, 31) => (closed(1.), closed(30.)),
+            (_, F32, 32) => (open(0.), open(500.)),
+            (_, F32, 34) => (open(0.), closed(10000.)),
+            (_, F32, _) => (None, None),
+            (_, U32, 7 | 8) => (closed(0.), closed(2047.)),
+            (_, U32, 10) => (closed(1.), closed(7.)),
+            (_, U32, 35) => (closed(0.), closed(9.)),
+            (_, U32, _) => (closed(0.), closed(f64::from(u32::MAX))),
+        };
+        Some(Range { low, high })
     }
 
-    fn accepts_u32(&self, v: u32) -> bool {
-        match self.rid {
-            7 | 8 => v <= 0x7ff,
-            10 => (1..=7).contains(&v),
-            35 => v <= 9,
-            _ => true,
-        }
+    fn accepts(&self, v: f64) -> bool {
+        v.is_finite() && self.range().is_some_and(|r| r.contains(v))
+    }
+}
+
+/// One end of a range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bound {
+    pub value: f64,
+    pub inclusive: bool,
+}
+fn closed(value: f64) -> Option<Bound> {
+    Some(Bound {
+        value,
+        inclusive: true,
+    })
+}
+fn open(value: f64) -> Option<Bound> {
+    Some(Bound {
+        value,
+        inclusive: false,
+    })
+}
+
+/// An interval. A missing end is unbounded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    pub low: Option<Bound>,
+    pub high: Option<Bound>,
+}
+impl Range {
+    pub fn contains(&self, v: f64) -> bool {
+        let low = self
+            .low
+            .is_none_or(|b| v > b.value || b.inclusive && v == b.value);
+        let high = self
+            .high
+            .is_none_or(|b| v < b.value || b.inclusive && v == b.value);
+        low && high
+    }
+}
+/// Interval notation, such as `[80, 200)` or `(0, ∞)`.
+impl fmt::Display for Range {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (open, low) = match self.low {
+            Some(b) => (if b.inclusive { '[' } else { '(' }, b.value.to_string()),
+            None => ('(', "−∞".into()),
+        };
+        let (close, high) = match self.high {
+            Some(b) => (if b.inclusive { ']' } else { ')' }, b.value.to_string()),
+            None => (')', "∞".into()),
+        };
+        write!(f, "{open}{low}, {high}{close}")
     }
 }
 
@@ -161,11 +213,11 @@ impl RegisterWrite {
         let (raw, valid) = match register.kind {
             U32 => {
                 let v: u32 = text.trim().parse().map_err(|_| InvalidValue::NotANumber)?;
-                (v.to_le_bytes(), register.accepts_u32(v))
+                (v.to_le_bytes(), register.accepts(f64::from(v)))
             }
             F32 => {
                 let v: f32 = text.trim().parse().map_err(|_| InvalidValue::NotANumber)?;
-                (v.to_le_bytes(), register.accepts_f32(v))
+                (v.to_le_bytes(), register.accepts(f64::from(v)))
             }
         };
         if !valid {

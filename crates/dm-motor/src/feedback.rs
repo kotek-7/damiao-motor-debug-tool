@@ -62,6 +62,28 @@ impl Feedback {
     }
 }
 
+impl Feedback {
+    /// The eight data bytes this feedback was decoded from.
+    pub fn payload(&self) -> [u8; 8] {
+        let header = self.state << 4 | (self.motor.esc.as_raw() & 15) as u8;
+        let [p1, p2] = self.position.to_be_bytes();
+        let (v, t) = (self.velocity, self.torque);
+        [
+            header,
+            p1,
+            p2,
+            (v >> 4) as u8,
+            ((v & 15) << 4) as u8 | (t >> 8) as u8,
+            t as u8,
+            self.mos_celsius,
+            self.winding_celsius,
+        ]
+    }
+}
+
+/// The states the DM3520-1EC manual names.
+pub const STATES: [u8; 11] = [0, 1, 5, 6, 8, 9, 0xa, 0xb, 0xc, 0xd, 0xe];
+
 /// Names from the DM3520-1EC manual.
 pub fn state_text(state: u8) -> &'static str {
     match state {
