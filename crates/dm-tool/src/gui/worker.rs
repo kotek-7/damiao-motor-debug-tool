@@ -632,6 +632,52 @@ mod tests {
     }
 
     #[test]
+    fn counters_follow_the_outcome_of_each_frame() {
+        struct Refusing;
+        impl Channel for Refusing {
+            fn send(&mut self, _: &Frame, _: Instant) -> Result<(), TransportError> {
+                Err(TransportError::Unsupported("refused"))
+            }
+            fn try_receive(&mut self) -> Result<Option<Reception>, TransportError> {
+                let frame = Frame::classic(can::StandardId::ZERO, &[]).unwrap();
+                Ok(Some(Reception {
+                    origin: can::Origin::Bus,
+                    frame,
+                }))
+            }
+            fn receive(&mut self, _: Instant) -> Result<Reception, TransportError> {
+                Err(TransportError::Timeout)
+            }
+        }
+        let (_commands, command_rx) = mpsc::sync_channel(1);
+        let (_transmit, transmit_rx) = mpsc::channel();
+        let (results, _results_rx) = mpsc::channel();
+        let (stop, cancel) = (AtomicBool::new(false), AtomicBool::new(false));
+        let counters = Counters::default();
+        let control = Control {
+            commands: &command_rx,
+            transmit: &transmit_rx,
+            results: &results,
+            stop: &stop,
+            cancel: &cancel,
+            counters: &counters,
+        };
+        let mut session = Session {
+            channel: Refusing,
+            control,
+            log: |_| {},
+            once: VecDeque::new(),
+            periodic: None,
+            queue: None,
+            lost: None,
+        };
+        let frame = Frame::classic(can::StandardId::ZERO, &[]).unwrap();
+        assert!(session.send(&frame, Instant::now()).is_err());
+        session.try_receive().unwrap();
+        assert_eq!(counters.snapshot(), [0, 1, 1]);
+    }
+
+    #[test]
     fn missed_slots_are_skipped() {
         let start = Instant::now();
         let ms = Duration::from_millis;

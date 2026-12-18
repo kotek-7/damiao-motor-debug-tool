@@ -59,6 +59,8 @@ pub(super) struct Channel {
     dropped_before: usize,
     /// Counts of earlier workers of this channel.
     counted_before: Option<[u64; 3]>,
+    /// Counts at the last reset of the statistics.
+    baseline: [u64; 3],
     pub waiting: Option<Waiting>,
 }
 
@@ -91,6 +93,7 @@ impl Channel {
             bitrates: (None, None),
             dropped_before: 0,
             counted_before: None,
+            baseline: [0; 3],
             waiting: None,
         };
         channel.start(epoch);
@@ -123,6 +126,29 @@ impl Channel {
             .as_ref()
             .map_or(0, |w| w.dropped.load(Ordering::Relaxed));
         self.dropped_before + live
+    }
+
+    /// Frames sent, failed to send and received since the last reset.
+    /// None until a worker has opened the link.
+    pub fn counts(&self) -> Option<[u64; 3]> {
+        let live = self.worker.as_ref().filter(|_| self.connected);
+        let live = live.map(|w| w.counters.snapshot());
+        let total = match (self.counted_before, live) {
+            (None, None) => return None,
+            (before, live) => {
+                let (a, b) = (before.unwrap_or_default(), live.unwrap_or_default());
+                std::array::from_fn::<u64, 3, _>(|i| a[i] + b[i])
+            }
+        };
+        Some(std::array::from_fn(|i| total[i] - self.baseline[i]))
+    }
+
+    pub fn reset_counts(&mut self) {
+        if let Some(counts) = self.counts() {
+            for (base, n) in self.baseline.iter_mut().zip(counts) {
+                *base += n;
+            }
+        }
     }
 
     pub fn elapsed(&self) -> Option<Duration> {

@@ -18,7 +18,10 @@ use appearance::icon;
 use channel::{Channel, Polled, Waiting};
 use dm_motor::{Action, Mode, Motor};
 use eframe::egui::{self, ScrollArea};
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 use worker::{Command, Link, Transmit};
 
 #[cfg(target_os = "linux")]
@@ -183,6 +186,9 @@ struct App {
     archive_view: Option<usize>,
     /// When to look for lost links again.
     next_check: Instant,
+    /// Frames drawn during the last second, after the first second.
+    frames: VecDeque<Instant>,
+    launched: Instant,
 }
 
 impl App {
@@ -212,6 +218,8 @@ impl App {
             archives: Vec::new(),
             archive_view: None,
             next_check: Instant::now(),
+            frames: VecDeque::new(),
+            launched: Instant::now(),
         }
     }
     fn focused(&self) -> Option<&Channel> {
@@ -480,7 +488,6 @@ fn channel_row(ui: &mut egui::Ui, c: &mut Channel, focused: bool, many: bool) ->
         if disconnect.clicked() {
             action = Some(RowAction::Disconnect);
         }
-        link_rates(ui, c);
     });
     ui.horizontal_wrapped(|ui| {
         if c.waiting.is_some() {
@@ -539,7 +546,62 @@ fn link_rates(ui: &mut egui::Ui, c: &mut Channel) {
     appearance::name(&response, &spoken);
 }
 
+/// Rates and counts of one channel. What is not known yet is left out.
+fn channel_statistics(ui: &mut egui::Ui, c: &mut Channel) {
+    ui.strong(&c.name);
+    link_rates(ui, c);
+    let Some([sent, failed, received]) = c.counts() else {
+        ui.label("No counts yet")
+            .on_hover_text("Counting starts when the link opens");
+        return;
+    };
+    let text = format!("TX {sent} · failed {failed} · RX {received}");
+    let response = ui
+        .label(text)
+        .on_hover_text("Frames sent, not sent and received since the last reset");
+    let spoken = format!("{sent} frames sent, {failed} failed and {received} received");
+    appearance::name(&response, &spoken);
+}
+
 impl App {
+    /// Frames drawn per second. None during the first second.
+    fn frame_rate(&mut self) -> Option<usize> {
+        let now = Instant::now();
+        self.frames.push_back(now);
+        while self
+            .frames
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(1))
+        {
+            self.frames.pop_front();
+        }
+        (now.duration_since(self.launched) >= Duration::from_secs(1)).then_some(self.frames.len())
+    }
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let fps = self.frame_rate();
+        ui.horizontal_wrapped(|ui| {
+            for c in &mut self.channels {
+                ui.push_id(c.id, |ui| channel_statistics(ui, c));
+                ui.separator();
+            }
+            if let Some(fps) = fps {
+                let response = ui
+                    .label(format!("{fps} FPS"))
+                    .on_hover_text("Screen updates during the last second");
+                appearance::name(&response, &format!("{fps} screen updates per second"));
+            }
+            let counted = self.channels.iter().any(|c| c.counts().is_some());
+            let reset = appearance::icon_button(
+                ui,
+                counted,
+                icon::ARROW_COUNTER_CLOCKWISE,
+                "Reset frame counts",
+            );
+            if reset.clicked() {
+                self.channels.iter_mut().for_each(Channel::reset_counts);
+            }
+        });
+    }
     fn connection_controls(&mut self, ui: &mut egui::Ui) {
         let many = self.channels.len() > 1;
         let mut actions = vec![];
@@ -1008,6 +1070,13 @@ impl eframe::App for App {
         let connected = self.connected();
         let targeted = self.target().is_some();
         let captured = !self.channels.is_empty() || self.history.channels().next().is_some();
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
+            .show(ui, |ui| self.status_bar(ui));
         egui::Frame::new()
             .fill(ui.visuals().panel_fill)
             .inner_margin(12)
@@ -1281,6 +1350,26 @@ fn channels_keep_their_motors_and_survive_the_loss_of_another() {
     let mut channels: Vec<_> = app.history.channels().collect();
     channels.sort();
     assert_eq!(channels, ["simulator", "simulator 2"]);
+}
+
+#[cfg(test)]
+#[test]
+fn counts_are_unknown_until_the_link_opens_and_a_reset_keeps_the_history() {
+    let mut app = App::new(Source::Simulation);
+    app.connect();
+    assert_eq!(app.only().counts(), None);
+    wait(&mut app, |app| app.only().connected);
+    assert_eq!(app.only().counts(), Some([0; 3]));
+    let frame = can::Frame::classic(can::StandardId::new(0x7ff).unwrap(), &[1]).unwrap();
+    app.only().transmit(Transmit::Once(vec![frame; 3]));
+    wait(&mut app, |app| app.only().counts() == Some([3, 0, 0]));
+    let records = app.history.len();
+    app.only_mut().reset_counts();
+    assert_eq!(app.only().counts(), Some([0; 3]));
+    assert_eq!(app.history.len(), records);
+    app.close_only("Disconnected by operator");
+    app.connect();
+    assert_eq!(app.only().counts(), None);
 }
 
 #[cfg(test)]

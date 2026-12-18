@@ -151,6 +151,10 @@ impl Analyzer {
             .map(|r| &r.record)
             .find(|r| matches!(&r.traffic, Traffic::Received(rx) if rx.origin != Origin::OwnEcho))
     }
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
     /// The names of the channels in the history.
     pub fn channels(&self) -> impl Iterator<Item = &str> {
         self.channels.iter().map(|c| &**c)
