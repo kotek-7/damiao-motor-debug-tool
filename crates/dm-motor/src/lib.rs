@@ -51,6 +51,7 @@ mod feedback;
 pub use feedback::{Feedback, FeedbackError, state_text};
 mod registers;
 pub use registers::{InvalidValue, Kind, REGISTERS, Register, RegisterWrite};
+pub mod v0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Motor {
