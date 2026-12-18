@@ -1,6 +1,10 @@
 use crate::canopen_node::SimulatedNode;
 use can::{Channel, Format, Frame, Id, Origin, Reception, StandardId, TransportError};
-use dm_motor::maintenance::{self, Status, calibration, identification::Identified};
+use dm_motor::maintenance::{
+    self, Status, calibration,
+    identification::Identified,
+    parameter::{self as v0param, Ack, Entry, Field, Value},
+};
 use dm_motor::v0::{self, DeviceInfo, FLAG_BOOT, Message, Pair, Reassembler};
 use dm_motor::{Mode, Register};
 use std::{
@@ -41,6 +45,83 @@ fn calibration_sample(elapsed: f32) -> calibration::Sample {
         feedback: (reference - error).rem_euclid(TAU),
         error,
         flags: 1,
+    }
+}
+
+/// A V0 parameter. Writes outside `range` or to read-only keys fail with
+/// result 1 and a detail naming the reason.
+struct Parameter {
+    name: &'static str,
+    unit: &'static str,
+    default: Value,
+    value: Value,
+    range: Option<(f64, f64)>,
+}
+
+const READ_ONLY: i32 = 1;
+const OUT_OF_RANGE: i32 = 2;
+const WRONG_TYPE: i32 = 3;
+
+fn parameter(
+    name: &'static str,
+    unit: &'static str,
+    default: Value,
+    range: Option<(f64, f64)>,
+) -> Parameter {
+    Parameter {
+        name,
+        unit,
+        default,
+        value: default,
+        range,
+    }
+}
+
+/// Keys 0–8 exist; key 9 answers with an unknown type code.
+fn v0_parameters() -> BTreeMap<u32, Parameter> {
+    BTreeMap::from([
+        (
+            0,
+            parameter("under_voltage", "V", Value::F32(15.), Some((10., 60.))),
+        ),
+        (
+            1,
+            parameter("over_voltage", "V", Value::F32(52.), Some((10., 60.))),
+        ),
+        (2, parameter("ctrl_mode", "", Value::U8(3), Some((1., 7.)))),
+        (3, parameter("pole_pairs", "", Value::U8(14), None)),
+        (
+            4,
+            parameter("speed_kp", "", Value::F32(0.01), Some((0., 10.))),
+        ),
+        (
+            5,
+            parameter("speed_ki", "", Value::F32(0.002), Some((0., 10.))),
+        ),
+        (6, parameter("direction", "", Value::I8(1), Some((-1., 1.)))),
+        (
+            7,
+            parameter("timeout", "ms", Value::U32(0), Some((0., 60000.))),
+        ),
+        (
+            8,
+            parameter(
+                "zero_offset",
+                "cnt",
+                Value::I32(-1200),
+                Some((-32768., 32767.)),
+            ),
+        ),
+    ])
+}
+
+fn number(value: Value) -> f64 {
+    match value {
+        Value::F32(v) => f64::from(v),
+        Value::U8(v) => f64::from(v),
+        Value::I8(v) => f64::from(v),
+        Value::U32(v) => f64::from(v),
+        Value::I32(v) => f64::from(v),
     }
 }
 
@@ -89,6 +170,7 @@ struct Axis {
     /// Block bytes of a legacy update in progress.
     legacy_upgrade: Option<Vec<u8>>,
     parser: Reassembler,
+    parameters: BTreeMap<u32, Parameter>,
     registers: BTreeMap<u8, [u8; 4]>,
     answers_status: bool,
     enabled: bool,
@@ -126,6 +208,7 @@ impl Axis {
             upgrade: None,
             legacy_upgrade: None,
             parser: Reassembler::default(),
+            parameters: v0_parameters(),
             registers,
             answers_status: true,
             enabled: false,
@@ -322,6 +405,26 @@ impl Axis {
                     calibration_sample(elapsed),
                 ))
             }
+            v0param::READ => {
+                Some(self.read_parameter(u32::from_le_bytes(p.get(..4)?.try_into().ok()?)))
+            }
+            v0param::WRITE => {
+                let key = u32::from_le_bytes(p.get(..4)?.try_into().ok()?);
+                let code = u32::from_le_bytes(p.get(4..8)?.try_into().ok()?);
+                let raw: [u8; 4] = p.get(8..12)?.try_into().ok()?;
+                let (status, detail) = self.write_parameter(key, Field { code, raw });
+                let mut reply = vec![status];
+                reply.extend_from_slice(&detail.to_le_bytes());
+                reply.resize(13, 0);
+                Some(reply)
+            }
+            v0param::SAVE => Some(vec![0; 5]),
+            v0param::RESET => {
+                for parameter in self.parameters.values_mut() {
+                    parameter.value = parameter.default;
+                }
+                Some(vec![0; 5])
+            }
             cal::MOTOR_TABLE => {
                 let index = usize::from(u16::from_le_bytes([*p.first()?, *p.get(1)?]));
                 let points: Vec<f32> = (0..64)
@@ -336,6 +439,71 @@ impl Axis {
             }
             _ => None,
         }
+    }
+    fn read_parameter(&self, key: u32) -> Vec<u8> {
+        let field = |v: Value| Field {
+            code: v.kind() as u32,
+            raw: v.bytes(),
+        };
+        let ack = |status| Ack {
+            status: Status(status),
+            detail: 0,
+        };
+        let entry = match self.parameters.get(&key) {
+            Some(p) => Entry {
+                key,
+                ack: ack(0),
+                current: field(p.value),
+                default: field(p.default),
+                name: p.name.into(),
+                unit: p.unit.into(),
+            },
+            None if key == 9 => Entry {
+                key,
+                ack: ack(0),
+                current: Field {
+                    code: 7,
+                    raw: [1, 2, 3, 4],
+                },
+                default: Field {
+                    code: 7,
+                    raw: [0; 4],
+                },
+                name: "vendor_blob".into(),
+                unit: String::new(),
+            },
+            None => Entry {
+                key,
+                ack: ack(5),
+                current: Field {
+                    code: 0,
+                    raw: [0; 4],
+                },
+                default: Field {
+                    code: 0,
+                    raw: [0; 4],
+                },
+                name: String::new(),
+                unit: String::new(),
+            },
+        };
+        entry.encode()
+    }
+    fn write_parameter(&mut self, key: u32, field: Field) -> (u8, i32) {
+        let Some(parameter) = self.parameters.get_mut(&key) else {
+            return (5, 0);
+        };
+        let Some(value) = field.value().filter(|v| v.kind() == parameter.value.kind()) else {
+            return (1, WRONG_TYPE);
+        };
+        let Some((low, high)) = parameter.range else {
+            return (1, READ_ONLY);
+        };
+        if !(low..=high).contains(&number(value)) {
+            return (1, OUT_OF_RANGE);
+        }
+        parameter.value = value;
+        (0, 0)
     }
     /// The bootloader takes images named after this device. `SIM-SILENT`
     /// stops answering during the transfer.
@@ -676,6 +844,83 @@ mod tests {
                 detail: Some(-2)
             }))
         );
+    }
+
+    #[test]
+    fn reads_writes_and_resets_v0_parameters() {
+        use v0param::{Exchange, Local, Operation, Reply};
+        let (mut bus, motor) = v0_motor();
+        let writes = [
+            (4, Value::F32(0.5)),
+            (0, Value::F32(99.)),
+            (3, Value::U8(7)),
+            (6, Value::U8(1)),
+            (11, Value::U32(1)),
+        ];
+        let mut x = Exchange::write_and_verify(motor.esc, Pair(1, 0), &writes).unwrap();
+        run(&mut bus, &mut x);
+        let acks: Vec<_> = x.results()[..5]
+            .iter()
+            .map(|(_, o)| o.as_ref().unwrap().ack())
+            .map(|a| (a.status.0, a.detail))
+            .collect();
+        assert_eq!(
+            acks,
+            [
+                (0, 0),
+                (1, OUT_OF_RANGE),
+                (1, READ_ONLY),
+                (1, WRONG_TYPE),
+                (5, 0)
+            ]
+        );
+        let Ok(Reply::Entry(kp)) = &x.results()[5].1 else {
+            panic!()
+        };
+        assert!(kp.current.holds(Value::F32(0.5)) && kp.default.holds(Value::F32(0.01)));
+        assert_eq!(kp.name, "speed_kp");
+        let Ok(Reply::Entry(unknown)) = &x.results()[9].1 else {
+            panic!()
+        };
+        assert_eq!(
+            unknown.ack.failure().as_deref(),
+            Some("not supported by the device")
+        );
+
+        let ops = vec![
+            Operation::Save,
+            Operation::Reset,
+            Operation::Read(4),
+            Operation::Read(9),
+        ];
+        let mut x = Exchange::new(motor.esc, Pair(1, 0), ops).unwrap();
+        run(&mut bus, &mut x);
+        let results = x.results();
+        assert!(
+            results[..2]
+                .iter()
+                .all(|(_, o)| o.as_ref().unwrap().ack().succeeded())
+        );
+        let Ok(Reply::Entry(kp)) = &results[2].1 else {
+            panic!()
+        };
+        assert!(
+            kp.current.holds(Value::F32(0.01)),
+            "reset restores the default"
+        );
+        let Ok(Reply::Entry(blob)) = &results[3].1 else {
+            panic!()
+        };
+        assert_eq!(
+            (blob.current.kind(), blob.current.to_string().as_str()),
+            (None, "type 7 · 01 02 03 04")
+        );
+
+        // A legacy-only motor does not answer at all.
+        let mut bus = Controller::simulated(Simulator::new(Profile::Dm3520));
+        let mut x = Exchange::new(motor.esc, Pair(1, 0), vec![Operation::Read(0)]).unwrap();
+        run(&mut bus, &mut x);
+        assert_eq!(x.results()[0].1, Err(Local::NoReply));
     }
 
     fn image(project: &[u8], version: u32) -> maintenance::image::Image {

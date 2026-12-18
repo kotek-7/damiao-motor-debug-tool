@@ -275,6 +275,10 @@ impl Channel {
                     self.busy = false;
                     self.status = format!("ESC {:03X} parameters saved", motor.esc.as_raw());
                 }
+                ResultEvent::Parameters(motor, results) => {
+                    self.busy = false;
+                    self.status = self.panels.entry(motor).or_default().v0.finish(results);
+                }
                 ResultEvent::Canopen(reply) => {
                     self.busy = false;
                     self.status = self.canopen.finish(reply);
@@ -373,6 +377,7 @@ impl Channel {
             Command::Read(_) => "Reading registers",
             Command::Write(..) => "Writing registers",
             Command::Save(_) => "Saving parameters",
+            Command::Parameters(..) => "Exchanging V0 parameters",
             Command::Canopen(ref request) => request.status(),
             Command::Maintain(_, ref task) => task.status(),
         };

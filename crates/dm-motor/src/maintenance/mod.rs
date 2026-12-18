@@ -13,6 +13,7 @@ pub mod calibration;
 pub mod identification;
 pub mod image;
 pub mod legacy;
+pub mod parameter;
 pub mod update;
 
 /// What a procedure asks of its driver next.

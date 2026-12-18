@@ -6,6 +6,7 @@ mod channel;
 mod devices;
 mod drive;
 mod maintenance;
+mod parameters;
 mod protocol;
 mod queue;
 mod rate;
@@ -772,8 +773,12 @@ impl App {
         let Some(c) = self.focused_mut() else {
             return;
         };
+        let v0 = c.protocols.get(&motor).and_then(|d| match d.v0() {
+            Some((dm_motor::Side::Normal(pair), _)) => Some(pair),
+            _ => None,
+        });
         let panel = c.panels.entry(motor).or_default();
-        if let Some(command) = panel.show(ui, motor, !c.busy) {
+        if let Some(command) = panel.show(ui, motor, v0, !c.busy) {
             c.submit(command);
         }
     }

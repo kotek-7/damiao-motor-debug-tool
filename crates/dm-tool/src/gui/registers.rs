@@ -1,8 +1,9 @@
 use super::{
     appearance::{self, icon},
-    save_new,
+    parameters, save_new,
     worker::Command,
 };
+use dm_motor::v0::Pair;
 use dm_motor::{BatchRow, Limits, Mode, Motor, REGISTERS, Register, RegisterWrite, RowResult};
 use eframe::egui;
 use std::{
@@ -13,6 +14,8 @@ use std::{
 const PARAM_VERSION: &str = "ParamVer";
 /// The version DMTool writes for the legacy protocol.
 const LEGACY_VERSION: &str = "37";
+/// The commands the register table sends, shown so that the path is visible.
+const LEGACY_PATH: &str = "0x7FF · 33 read · 55 write · AA save";
 /// MST_ID, ESC_ID and can_br.
 const IDENTITY: [u8; 3] = [7, 8, 35];
 
@@ -38,6 +41,8 @@ pub(super) struct Panel {
     include_identity: bool,
     path: String,
     preset_result: String,
+    /// Parameters by key of a motor that answers V0.
+    pub v0: parameters::Panel,
 }
 
 fn failure(register: &Register, reason: &str) -> String {
@@ -129,8 +134,27 @@ impl Panel {
         ))
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, motor: Motor, enabled: bool) -> Option<Command> {
+    /// `v0` is the destination of a motor that answers V0 commands.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        motor: Motor,
+        v0: Option<Pair>,
+        enabled: bool,
+    ) -> Option<Command> {
         let mut command = None;
+        if let Some(pair) = v0 {
+            appearance::group(ui, |ui| {
+                if let Some(ops) = self.v0.show(ui, enabled) {
+                    command = Some(Command::Parameters(motor, pair, ops));
+                }
+            });
+            ui.add_space(8.);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("{} Legacy registers", icon::LIST_BULLETS));
+            ui.monospace(LEGACY_PATH);
+        });
         let mut writes = vec![];
         let mut invalid = false;
         for register in REGISTERS.iter().filter(|r| r.writable) {

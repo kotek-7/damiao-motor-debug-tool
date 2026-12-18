@@ -3,6 +3,8 @@ use super::maintenance;
 use super::queue::{Action as QueueAction, Playback};
 use crate::simulator::{Profile, Simulator};
 use can::{Channel, Frame, Reception, TransportError};
+use dm_motor::maintenance::parameter::{Exchange, Operation, Outcome};
+use dm_motor::v0::Pair;
 use dm_motor::{
     BatchRow, Candidate, Controller, Detection, Discovery, Motor, RegisterWrite, Traffic,
 };
@@ -24,6 +26,8 @@ pub(super) enum Command {
     Read(Motor),
     Write(Motor, Vec<RegisterWrite>),
     Save(Motor),
+    /// V0 parameter operations at this destination, in order.
+    Parameters(Motor, Pair, Vec<Operation>),
     Canopen(canopen::Request),
     Maintain(Motor, maintenance::Task),
 }
@@ -54,6 +58,7 @@ pub(super) enum ResultEvent {
         rows: Vec<BatchRow>,
     },
     Saved(Motor),
+    Parameters(Motor, Vec<(Operation, Outcome)>),
     Canopen(canopen::Reply),
     Maintenance(Motor, maintenance::Report),
     Failed(String),
@@ -280,6 +285,14 @@ fn execute<C: Channel, L: FnMut(Traffic)>(
             Ok(()) => ResultEvent::Saved(motor),
             Err(e) => ResultEvent::Failed(format!("save unconfirmed: {e}")),
         },
+        Command::Parameters(motor, pair, operations) => {
+            let Some(mut exchange) = Exchange::new(motor.esc, pair, operations) else {
+                return ResultEvent::Failed("the motor ID has no V0 request ID".into());
+            };
+            // Operations not sent before a cancellation or link error are reported as unsent.
+            let _ = bus.run(&mut exchange, stop, |_| {}, quiet);
+            ResultEvent::Parameters(motor, exchange.results())
+        }
         Command::Canopen(request) => ResultEvent::Canopen(canopen::execute(request, bus, quiet)),
         Command::Maintain(motor, task) => {
             let report = |p| {
