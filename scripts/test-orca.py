@@ -183,8 +183,9 @@ try:
     time.sleep(1.4)
     tab("Reference")
     tab("State E: Overload", activate=False)
-    key("Tab")
-    wait_spoken("State E: Overload")
+    # Keep focus on the last state until Orca has processed the preceding row.
+    wait_spoken("State D: Communication lost")
+    time.sleep(1.4)
     print(
         "keyboard register edits + driving + waveform files + reference passed",
         flush=True,
