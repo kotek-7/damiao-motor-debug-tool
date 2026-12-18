@@ -769,6 +769,7 @@ mod tests {
             traffic: Traffic::Received(can::Reception {
                 origin: Origin::Bus,
                 frame: can::Frame::classic(id, &[1, 0, 0, 0, 0, 0, 30, 31]).unwrap(),
+                timestamp: None,
             }),
         };
         for _ in 0..4097 {

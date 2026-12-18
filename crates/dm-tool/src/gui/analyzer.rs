@@ -2,7 +2,7 @@ use super::{
     appearance::{self, icon},
     worker::Record,
 };
-use can::{Format, Frame, Id, Origin};
+use can::{Format, Frame, Id, Origin, TimeSource, Timestamp};
 use dm_motor::Traffic;
 use eframe::egui;
 use std::{
@@ -10,10 +10,11 @@ use std::{
     io,
     path::Path,
     rc::Rc,
+    time::Duration,
 };
 
 const LIMIT: usize = 100_000;
-const COLUMNS: [&str; 11] = [
+const COLUMNS: [&str; 13] = [
     "worker_elapsed_ns",
     "channel",
     "direction",
@@ -25,13 +26,26 @@ const COLUMNS: [&str; 11] = [
     "brs",
     "esi",
     "data_hex",
+    "timestamp_ns",
+    "timestamp_source",
 ];
 /// A record and the channel it passed.
 struct Row {
     channel: Rc<str>,
     record: Record,
 }
-fn cells(row: &Row) -> [String; 11] {
+fn timestamp(record: &Record) -> Option<Timestamp> {
+    match &record.traffic {
+        Traffic::Received(rx) => rx.timestamp,
+        Traffic::Submitted(_) => None,
+    }
+}
+fn device_time(record: &Record) -> Option<Duration> {
+    timestamp(record)
+        .filter(|t| t.source == TimeSource::Hardware)
+        .map(|t| t.time)
+}
+fn cells(row: &Row) -> [String; 13] {
     let r = &row.record;
     let (dir, f) = parts(r);
     let (ext, id) = identifier(f.id());
@@ -55,6 +69,13 @@ fn cells(row: &Row) -> [String; 11] {
         brs.to_string(),
         esi.to_string(),
         super::super::hex(f.data()),
+        timestamp(r).map_or_else(String::new, |t| t.time.as_nanos().to_string()),
+        match timestamp(r).map(|t| t.source) {
+            Some(TimeSource::Hardware) => "hardware",
+            Some(TimeSource::Kernel) => "kernel",
+            None => "",
+        }
+        .into(),
     ]
 }
 fn parts(record: &Record) -> (&'static str, &Frame) {
@@ -92,8 +113,11 @@ fn row_text(row: &Row) -> String {
     } else {
         format!("{id:03X}")
     };
+    let device = device_time(&row.record).map_or_else(String::new, |t| {
+        format!("  device {:.6} s", t.as_secs_f64())
+    });
     format!(
-        "{:>7} ms  {}  {dir:<10} {id}  {:?} DLC {}  {}",
+        "{:>7} ms  {}  {dir:<10} {id}  {:?} DLC {}  {}{device}",
         row.record.elapsed.as_millis(),
         row.channel,
         frame.format(),
@@ -134,13 +158,19 @@ impl Filter {
 pub(super) struct Analyzer {
     records: VecDeque<Row>,
     channels: BTreeSet<Rc<str>>,
+    /// Channels whose frames carry device times.
+    timed: BTreeSet<Rc<str>>,
+    /// Rows that pass the filter, in arrival or device time order.
     visible: VecDeque<u64>,
+    by_device: bool,
+    /// The device time order must be rebuilt.
+    stale: bool,
     selected: BTreeSet<u64>,
     first: u64,
     filter: Filter,
     path: String,
     status: String,
-    omitted: [bool; 11],
+    omitted: [bool; 13],
 }
 impl Analyzer {
     #[cfg(test)]
@@ -168,10 +198,15 @@ impl Analyzer {
                 name
             }
         };
+        if device_time(&record).is_some() && !self.timed.contains(&channel) {
+            self.timed.insert(Rc::clone(&channel));
+        }
         let r = Row { channel, record };
         if self.records.len() == LIMIT {
             self.records.pop_front();
-            if self.visible.front() == Some(&self.first) {
+            if self.by_device {
+                self.stale = true;
+            } else if self.visible.front() == Some(&self.first) {
                 self.visible.pop_front();
             }
             self.selected.remove(&self.first);
@@ -180,6 +215,7 @@ impl Analyzer {
         if self.filter.matches(&r) {
             self.visible
                 .push_back(self.first + self.records.len() as u64);
+            self.stale |= self.by_device;
         }
         self.records.push_back(r);
     }
@@ -193,6 +229,30 @@ impl Analyzer {
             .collect();
         self.selected
             .retain(|s| self.visible.binary_search(s).is_ok());
+        self.stale = self.by_device;
+        self.order();
+    }
+    /// Rows with a device time come first, by channel and that time, since
+    /// the clocks of different devices are unrelated. The others follow in
+    /// arrival order.
+    fn order(&mut self) {
+        if !self.stale {
+            return;
+        }
+        self.stale = false;
+        let first = self.first;
+        let mut rows: Vec<u64> = self.visible.drain(..).filter(|s| *s >= first).collect();
+        rows.sort_by_cached_key(|s| {
+            let row = self.record(*s);
+            let time = device_time(&row.record);
+            (
+                time.is_none(),
+                time.map(|_| Rc::clone(&row.channel)),
+                time,
+                *s,
+            )
+        });
+        self.visible = rows.into();
     }
     fn record(&self, seq: u64) -> &Row {
         &self.records[(seq - self.first) as usize]
@@ -257,6 +317,7 @@ impl Analyzer {
         })
     }
     pub fn show(&mut self, ui: &mut egui::Ui, dropped: usize) {
+        self.order();
         ui.label(format!(
             "{} of {} records · {} dropped · {} evicted",
             self.visible.len(),
@@ -377,6 +438,8 @@ impl Analyzer {
                 ui.label(&self.status);
             }
         });
+        self.clock_note(ui);
+        let device = !self.timed.is_empty();
         let width = self
             .channels()
             .map(|c| c.chars().count())
@@ -386,9 +449,14 @@ impl Analyzer {
         egui::ScrollArea::horizontal()
             .id_salt("traffic_columns")
             .show(ui, |ui| {
+                let device_header = if device {
+                    format!("{:>16}  ", "Device (s)")
+                } else {
+                    String::new()
+                };
                 ui.monospace(format!(
-                    "{:>9}  {:<width$}  {:<10} {:<8} {:<10} {:>3}  {}",
-                    "Time (ms)", "Channel", "Direction", "ID (hex)", "Frame", "DLC", "Data (hex)"
+                    "{:>9}  {device_header}{:<width$}  {:<10} {:<8} {:<10} {:>3}  {}",
+                    "Host (ms)", "Channel", "Direction", "ID (hex)", "Frame", "DLC", "Data (hex)"
                 ));
                 ui.spacing_mut().item_spacing.y = 0.;
                 let row = ui.spacing().interact_size.y;
@@ -417,8 +485,13 @@ impl Analyzer {
                                     kind.push_str("+ESI");
                                 }
                             }
+                            let device = match device_time(record) {
+                                Some(t) => format!("{:>16.6}  ", t.as_secs_f64()),
+                                None if device => format!("{:>16}  ", ""),
+                                None => String::new(),
+                            };
                             let text = format!(
-                                "{:>9}  {:<width$}  {direction:<10} {id:<8} {kind:<10} {:>3}  {}",
+                                "{:>9}  {device}{:<width$}  {direction:<10} {id:<8} {kind:<10} {:>3}  {}",
                                 record.elapsed.as_millis(),
                                 row.channel,
                                 frame.dlc(),
@@ -440,6 +513,45 @@ impl Analyzer {
             });
     }
 }
+impl Analyzer {
+    /// Which clock the times come from, and the order by device time when
+    /// a link provides one.
+    fn clock_note(&mut self, ui: &mut egui::Ui) {
+        let untimed: Vec<String> = self
+            .channels
+            .iter()
+            .filter(|c| !self.timed.contains(*c))
+            .map(|c| c.to_string())
+            .collect();
+        ui.horizontal_wrapped(|ui| {
+            if self.timed.is_empty() {
+                ui.label(format!(
+                    "{} Times are host receive times; no link reports device time",
+                    icon::CLOCK
+                ));
+                return;
+            }
+            if !untimed.is_empty() {
+                ui.label(format!(
+                    "{} {} {} no device time; host receive time only",
+                    icon::CLOCK,
+                    untimed.join(", "),
+                    if untimed.len() == 1 {
+                        "reports"
+                    } else {
+                        "report"
+                    }
+                ));
+            }
+            if ui
+                .checkbox(&mut self.by_device, "Order by device time")
+                .changed()
+            {
+                self.refilter();
+            }
+        });
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +562,48 @@ mod tests {
             elapsed: Duration::from_millis(1),
             traffic: Traffic::Submitted(frame),
         }
+    }
+    fn received(ms: u64, device: Option<u64>) -> Record {
+        Record {
+            elapsed: Duration::from_millis(ms),
+            traffic: Traffic::Received(can::Reception {
+                origin: Origin::Bus,
+                frame: Frame::classic(StandardId::ZERO, &[ms as u8]).unwrap(),
+                timestamp: device.map(|us| Timestamp {
+                    time: Duration::from_micros(us),
+                    source: TimeSource::Hardware,
+                }),
+            }),
+        }
+    }
+    #[test]
+    fn device_time_orders_each_channel_and_is_exported_with_its_source() {
+        let mut a = Analyzer::default();
+        a.push("can0", received(1, Some(30)));
+        a.push("can0", received(2, Some(10)));
+        a.push(
+            "can0",
+            record(Frame::classic(StandardId::ZERO, &[]).unwrap()),
+        );
+        a.push("can1", received(3, Some(5)));
+        a.push("can0", received(4, Some(20)));
+        assert_eq!(a.visible, [0, 1, 2, 3, 4]);
+        a.by_device = true;
+        a.refilter();
+        assert_eq!(a.visible, [1, 4, 0, 3, 2]);
+        a.push("can0", received(5, Some(15)));
+        a.order();
+        assert_eq!(a.visible, [1, 5, 4, 0, 3, 2]);
+        a.omitted.fill(true);
+        a.omitted[11] = false;
+        a.omitted[12] = false;
+        let mut data = vec![];
+        a.write_csv(&mut data).unwrap();
+        let text = String::from_utf8(data).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines[0], "timestamp_ns,timestamp_source");
+        assert_eq!(lines[1], "10000,hardware");
+        assert_eq!(lines[6], ",");
     }
     #[test]
     fn rows_keep_their_channel_and_filter_by_it() {

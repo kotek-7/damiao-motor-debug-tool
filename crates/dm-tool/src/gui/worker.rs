@@ -643,6 +643,7 @@ mod tests {
                 Ok(Some(Reception {
                     origin: can::Origin::Bus,
                     frame,
+                    timestamp: None,
                 }))
             }
             fn receive(&mut self, _: Instant) -> Result<Reception, TransportError> {

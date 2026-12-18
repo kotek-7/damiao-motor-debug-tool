@@ -38,6 +38,7 @@ fn bus(id: u16, data: &[u8]) -> Reception {
     Reception {
         origin: Origin::Bus,
         frame: Frame::classic(StandardId::new(id).unwrap(), data).unwrap(),
+        timestamp: None,
     }
 }
 fn node() -> Node {

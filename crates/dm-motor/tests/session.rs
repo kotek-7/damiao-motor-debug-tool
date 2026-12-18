@@ -17,6 +17,7 @@ fn reply(m: Motor, rid: u8, value: u8, origin: Origin) -> Reception {
     Reception {
         frame: Frame::classic(m.master, &bytes).unwrap(),
         origin,
+        timestamp: None,
     }
 }
 #[derive(Default)]

@@ -511,6 +511,7 @@ impl Simulator {
         self.queue.push_back(Reception {
             origin: Origin::LocalPeer,
             frame,
+            timestamp: None,
         });
     }
     /// Queue the heartbeats that are due.
@@ -528,6 +529,7 @@ impl Channel for Simulator {
         self.queue.push_back(Reception {
             origin: Origin::OwnEcho,
             frame: frame.clone(),
+            timestamp: None,
         });
         let Id::Standard(id) = frame.id() else {
             return Ok(());

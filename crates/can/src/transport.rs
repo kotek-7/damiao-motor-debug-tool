@@ -1,5 +1,8 @@
 use crate::Frame;
-use std::{io, time::Instant};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -26,10 +29,28 @@ pub enum Origin {
     LocalPeer,
 }
 
+/// The clock that timed a received frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeSource {
+    /// The clock of the CAN controller. Its origin belongs to the device, so
+    /// times of different devices cannot be compared.
+    Hardware,
+    /// The real-time clock of the host when the driver passed the frame on.
+    Kernel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timestamp {
+    pub time: Duration,
+    pub source: TimeSource,
+}
+
 #[derive(Debug, Clone)]
 pub struct Reception {
     pub origin: Origin,
     pub frame: Frame,
+    /// None when the transport does not time frames.
+    pub timestamp: Option<Timestamp>,
 }
 
 /// One owner per channel. Both operations use an absolute monotonic deadline.

@@ -1,4 +1,4 @@
-use crate::{Channel, Format, Frame, Origin, Reception, TransportError};
+use crate::{Channel, Format, Frame, Origin, Reception, TimeSource, Timestamp, TransportError};
 use nix::{
     errno::Errno,
     libc,
@@ -155,11 +155,59 @@ impl Connection {
     }
 }
 
+/// Hardware receive times where the driver provides them, and the kernel's
+/// receive time otherwise.
+const TIMESTAMPING: u32 = libc::SOF_TIMESTAMPING_RX_HARDWARE
+    | libc::SOF_TIMESTAMPING_RAW_HARDWARE
+    | libc::SOF_TIMESTAMPING_RX_SOFTWARE
+    | libc::SOF_TIMESTAMPING_SOFTWARE;
+
 fn configure<S: Socket + SocketOptions>(s: S) -> Result<S, TransportError> {
     s.set_nonblocking(true)?;
     s.set_recv_own_msgs(true)?;
     s.set_error_filter(libc::CAN_ERR_BUSOFF)?;
+    // Frames stay usable without times; a kernel that refuses the option
+    // delivers none.
+    let _ = s.set_timestamping(TIMESTAMPING);
     Ok(s)
+}
+
+/// The hardware time if the driver set one, else the kernel's time.
+fn pick(times: &[libc::timespec; 3]) -> Option<Timestamp> {
+    let duration = |t: &libc::timespec| {
+        let nanos = u32::try_from(t.tv_nsec).ok()?;
+        let time = Duration::new(u64::try_from(t.tv_sec).ok()?, nanos);
+        (!time.is_zero()).then_some(time)
+    };
+    // The middle entry is a deprecated hardware time converted to host time.
+    if let Some(time) = duration(&times[2]) {
+        return Some(Timestamp {
+            time,
+            source: TimeSource::Hardware,
+        });
+    }
+    duration(&times[0]).map(|time| Timestamp {
+        time,
+        source: TimeSource::Kernel,
+    })
+}
+
+/// The SO_TIMESTAMPING control message of a received packet.
+fn timestamp(header: &libc::msghdr) -> Option<Timestamp> {
+    // SAFETY: the header describes the control buffer the kernel has just
+    // filled; the CMSG macros stay within msg_controllen.
+    unsafe {
+        let mut message = libc::CMSG_FIRSTHDR(header);
+        while !message.is_null() {
+            let m = &*message;
+            if m.cmsg_level == libc::SOL_SOCKET && m.cmsg_type == libc::SCM_TIMESTAMPING {
+                let data = libc::CMSG_DATA(message).cast::<[libc::timespec; 3]>();
+                return pick(&data.read_unaligned());
+            }
+            message = libc::CMSG_NXTHDR(header, message);
+        }
+    }
+    None
 }
 
 fn wait_io<T>(
@@ -282,14 +330,20 @@ impl Channel for Connection {
 
 impl Connection {
     fn read_ready(&self) -> io::Result<Reception> {
-        // Peek at the packet's origin before socketcan decodes it. This
-        // socket has a single reader, so both calls inspect the same packet.
-        // SAFETY: an empty iovec is valid for peeking at message flags.
-        // The kernel writes only the live msghdr; the socket stays borrowed.
+        // Peek at the packet's origin and time before socketcan decodes it.
+        // This socket has a single reader, so both calls inspect the same
+        // packet.
+        let mut control = [0u64; 16];
+        // SAFETY: an empty iovec is valid for peeking at message flags and
+        // control messages. The kernel writes only the live msghdr and the
+        // control buffer it points to; both outlive the call.
         let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+        header.msg_control = control.as_mut_ptr().cast();
+        header.msg_controllen = std::mem::size_of_val(&control) as _;
         if unsafe { libc::recvmsg(self.fd().as_raw_fd(), &mut header, libc::MSG_PEEK) } < 0 {
             return Err(io::Error::last_os_error());
         }
+        let timestamp = timestamp(&header);
         let origin = if header.msg_flags & libc::MSG_CONFIRM != 0 {
             Origin::OwnEcho
         } else if header.msg_flags & libc::MSG_DONTROUTE != 0 {
@@ -304,6 +358,7 @@ impl Connection {
         Ok(Reception {
             origin,
             frame: decode(raw)?,
+            timestamp,
         })
     }
 }
@@ -312,6 +367,51 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::StandardId;
+
+    fn spec(tv_sec: libc::time_t, tv_nsec: libc::c_long) -> libc::timespec {
+        libc::timespec { tv_sec, tv_nsec }
+    }
+
+    #[test]
+    fn the_hardware_time_is_preferred_over_the_kernel_time() {
+        let zero = spec(0, 0);
+        let kernel = spec(1_700_000_000, 5);
+        let hardware = spec(12, 345_000);
+        let stamp = pick(&[kernel, zero, hardware]).unwrap();
+        assert_eq!(stamp.source, TimeSource::Hardware);
+        assert_eq!(stamp.time, Duration::new(12, 345_000));
+        let stamp = pick(&[kernel, zero, zero]).unwrap();
+        assert_eq!(stamp.source, TimeSource::Kernel);
+        assert_eq!(stamp.time, Duration::new(1_700_000_000, 5));
+        assert_eq!(pick(&[zero; 3]), None);
+    }
+
+    #[test]
+    fn the_time_is_read_from_the_control_message() {
+        let times = [spec(9, 1), spec(0, 0), spec(3, 4)];
+        let size = std::mem::size_of_val(&times) as u32;
+        let mut control = [0u64; 16];
+        // SAFETY: the buffer is aligned for cmsghdr and large enough for one
+        // message with three timespecs.
+        let header = unsafe {
+            let mut header: libc::msghdr = std::mem::zeroed();
+            header.msg_control = control.as_mut_ptr().cast();
+            header.msg_controllen = libc::CMSG_SPACE(size) as _;
+            let message = libc::CMSG_FIRSTHDR(&header);
+            (*message).cmsg_level = libc::SOL_SOCKET;
+            (*message).cmsg_type = libc::SCM_TIMESTAMPING;
+            (*message).cmsg_len = libc::CMSG_LEN(size) as _;
+            libc::CMSG_DATA(message)
+                .cast::<[libc::timespec; 3]>()
+                .write_unaligned(times);
+            header
+        };
+        let stamp = timestamp(&header).unwrap();
+        assert_eq!(stamp.source, TimeSource::Hardware);
+        assert_eq!(stamp.time, Duration::new(3, 4));
+        let empty: libc::msghdr = unsafe { std::mem::zeroed() };
+        assert_eq!(timestamp(&empty), None);
+    }
     #[test]
     fn link_capabilities_are_derived_from_kernel_metadata() {
         let links = parse_links(br#"[

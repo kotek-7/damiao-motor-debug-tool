@@ -25,6 +25,7 @@ impl<F: FnMut(&Frame) -> Vec<Frame>> Channel for Bus<F> {
             .extend(replies.into_iter().map(|frame| Reception {
                 origin: Origin::Bus,
                 frame,
+                timestamp: None,
             }));
         Ok(())
     }

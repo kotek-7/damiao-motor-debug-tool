@@ -34,6 +34,7 @@ impl Channel for Bus {
         self.rx = Some(Reception {
             origin: Origin::Bus,
             frame: Frame::classic(motor().master, &d).unwrap(),
+            timestamp: None,
         });
         Ok(())
     }
@@ -121,6 +122,7 @@ impl Channel for Renaming {
         self.rx = Some(Reception {
             origin: Origin::Bus,
             frame: Frame::classic(self.motor.master, &d).unwrap(),
+            timestamp: None,
         });
         Ok(())
     }

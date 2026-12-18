@@ -77,7 +77,14 @@ mod tests {
             pass(ms, Traffic::Submitted(frame.clone()));
             for origin in [Origin::OwnEcho, Origin::Bus] {
                 let frame = frame.clone();
-                pass(ms, Traffic::Received(Reception { origin, frame }));
+                pass(
+                    ms,
+                    Traffic::Received(Reception {
+                        origin,
+                        frame,
+                        timestamp: None,
+                    }),
+                );
             }
         }
         let now = Duration::from_millis(1999);
