@@ -6,13 +6,14 @@ mod drive;
 mod protocol;
 mod queue;
 mod rate;
+mod reference;
 mod registers;
 mod waveform;
 mod worker;
 
 use appearance::icon;
 use can::{Id, Origin};
-use dm_motor::{Action, Candidate, Detection, Motor, Traffic, state_text};
+use dm_motor::{Action, Candidate, Detection, Mode, Motor, Traffic, state_text};
 use eframe::egui::{self, ScrollArea};
 use std::{
     collections::{HashMap, HashSet},
@@ -165,6 +166,7 @@ struct App {
     protocols: HashMap<Motor, Detection>,
     drives: HashMap<Motor, drive::Drive>,
     waveform: waveform::Waveform,
+    reference: reference::Reference,
     streaming: bool,
     profile: Profile,
     queue: queue::Editor,
@@ -204,6 +206,7 @@ impl App {
             protocols: HashMap::new(),
             drives: HashMap::new(),
             waveform: Default::default(),
+            reference: Default::default(),
             streaming: false,
             profile: Profile::Dm3520,
             queue: Default::default(),
@@ -533,6 +536,7 @@ enum Page {
     Traffic,
     Queue,
     Devices,
+    Reference,
     Display,
 }
 
@@ -752,6 +756,17 @@ impl App {
                 drive::Output::Transmit(request) => self.transmit(request),
             }
         }
+    }
+    fn reference_page(&mut self, ui: &mut egui::Ui) {
+        let motor = self.selected.filter(|_| self.connected);
+        let panel = motor.and_then(|m| self.panels.get(&m));
+        let reported = panel.and_then(registers::Panel::mode);
+        let driven = match motor.and_then(|m| self.drives.get(&m)) {
+            Some(drive) => drive.mode(reported),
+            None => reported.unwrap_or(Mode::Mit),
+        };
+        let context = reference::Context { motor, panel };
+        self.reference.show(ui, driven, context);
     }
     #[cfg(target_os = "linux")]
     fn poll_manager(&mut self, context: &egui::Context) {
@@ -982,14 +997,17 @@ impl eframe::App for App {
                                 "Device manager",
                                 cfg!(target_os = "linux"),
                             ),
+                            (Page::Reference, icon::BOOK_OPEN_TEXT, "Reference", true),
                             (Page::Display, icon::TEXT_AA, "Display", true),
                         ] {
                             if available
                                 && appearance::choice(ui, self.page == page, icon, label).clicked()
                             {
                                 self.page = page;
-                                if page == Page::Devices {
-                                    self.refresh_devices();
+                                match page {
+                                    Page::Devices => self.refresh_devices(),
+                                    Page::Reference => self.reference.follow_drive(),
+                                    _ => {}
                                 }
                             }
                         }
@@ -1005,6 +1023,7 @@ impl eframe::App for App {
                         Page::Traffic => self.traffic(ui),
                         #[cfg(target_os = "linux")]
                         Page::Devices => self.manage_devices(ui),
+                        Page::Reference => self.reference_page(ui),
                         Page::Display => self.display_options(ui),
                         Page::Queue if self.connected => {
                             if let Some(action) =

@@ -101,6 +101,11 @@ impl Register {
         }
     }
 
+    /// Missing on firmware that reports 37 registers or fewer.
+    pub fn optional(&self) -> bool {
+        matches!(self.rid, 39 | 40)
+    }
+
     /// The values a write accepts. Read-only registers have no range.
     pub fn range(&self) -> Option<Range> {
         let (low, high) = match (self.writable, self.kind, self.rid) {

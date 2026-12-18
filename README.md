@@ -85,6 +85,10 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 
 <br clear="right">
 
+### フレームの形式を確かめる
+
+**Reference** には、選んだモードの指令のCAN IDとバイト配置、単位と範囲、フィードバックの配置と状態の意味、レジスタの型・範囲・読み書きの別が並びます。選択中のモーターがあれば、そのIDと読み出した上限値で示します。各行の先頭は <kbd>Tab</kbd> で移動でき、スクリーンリーダーは行全体を読み上げます。
+
 ### 要求に応答は返ったか
 
 <img src="docs/images/gui-traffic.png" align="right" width="460" alt="送信要求、送信エコー、受信が時刻順に並ぶCAN通信の一覧">
