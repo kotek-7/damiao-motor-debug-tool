@@ -1,12 +1,56 @@
 use crate::canopen_node::SimulatedNode;
 use can::{Channel, Format, Frame, Id, Origin, Reception, StandardId, TransportError};
+use dm_motor::maintenance::{self, Status, calibration, identification::Identified};
 use dm_motor::v0::{self, DeviceInfo, FLAG_BOOT, Message, Pair, Reassembler};
 use dm_motor::{Mode, Register};
 use std::{
     collections::{BTreeMap, VecDeque},
+    f32::consts::TAU,
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+/// The device name the simulated bootloader expects as project name.
+const PROJECT: &str = "SIM-MOTOR";
+const SILENT: &[u8] = b"SIM-SILENT";
+/// How long identification and calibration report that they are running.
+const RUNNING: Duration = Duration::from_secs(3);
+const IDENTIFIED: Identified = Identified {
+    dead_voltage: 0.25,
+    resistance: 0.85,
+    inductance: 0.000345,
+    flux: 0.0045,
+    damping: 0.000093,
+    inertia: 0.000018,
+    pole_pairs: 14.,
+    friction_positive: 0.02,
+    friction_negative: -0.02,
+    electrical_direction: 1,
+};
+
+fn calibration_error(angle: f32) -> f32 {
+    0.004 * (7. * angle).sin() + 0.001 * angle.cos()
+}
+
+/// The rotor turns twice per second while calibrating.
+fn calibration_sample(elapsed: f32) -> calibration::Sample {
+    let reference = (elapsed * 2. * TAU).rem_euclid(TAU);
+    let error = calibration_error(reference);
+    calibration::Sample {
+        reference,
+        feedback: (reference - error).rem_euclid(TAU),
+        error,
+        flags: 1,
+    }
+}
+
+/// An image received by the simulated V0 bootloader.
+struct Upgrade {
+    length: usize,
+    version: u32,
+    silent: bool,
+    data: Vec<u8>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Profile {
@@ -36,6 +80,14 @@ enum Speaks {
 /// Registers live only for this session. Unknown RIDs remain unanswered.
 struct Axis {
     speaks: Speaks,
+    /// The V0 pair the application answers at after an update.
+    home: Pair,
+    application: u32,
+    identifying: Option<Instant>,
+    calibrating: Option<(calibration::Axis, Instant)>,
+    upgrade: Option<Upgrade>,
+    /// Block bytes of a legacy update in progress.
+    legacy_upgrade: Option<Vec<u8>>,
     parser: Reassembler,
     registers: BTreeMap<u8, [u8; 4]>,
     answers_status: bool,
@@ -67,6 +119,12 @@ impl Axis {
         }
         Self {
             speaks: Speaks::Legacy,
+            home: Pair(1, 0),
+            application: 0x0302_0005,
+            identifying: None,
+            calibrating: None,
+            upgrade: None,
+            legacy_upgrade: None,
             parser: Reassembler::default(),
             registers,
             answers_status: true,
@@ -160,16 +218,16 @@ impl Axis {
         }
     }
     fn device_info(&self) -> DeviceInfo {
-        let application = match self.speaks {
-            Speaks::Boot => u32::MAX,
-            _ => 0x0302_0005,
-        };
         DeviceInfo {
             hardware: 0x0100_0000,
             bootloader: 0x0102_0000,
-            application,
+            application: if self.speaks == Speaks::Boot {
+                u32::MAX
+            } else {
+                self.application
+            },
             hardware_info: "SIM-HW".into(),
-            device_info: "SIM-MOTOR".into(),
+            device_info: PROJECT.into(),
         }
     }
     /// Frames answering a V0 request. Replies go to the requesting pair.
@@ -187,22 +245,179 @@ impl Axis {
         };
         let mut frames = vec![];
         for request in self.parser.feed(data, Instant::now()) {
-            if (request.set, request.command) != v0::DEVICE_INFO
-                || owned.is_some_and(|p| p != request.destination)
-            {
+            if owned.is_some_and(|p| p != request.destination) {
                 continue;
             }
+            let command = (request.set, request.command);
+            let payload = if owned.is_some() {
+                self.application_reply(command, &request.payload)
+            } else {
+                self.bootloader_reply(command, &request.payload)
+            };
+            let Some(payload) = payload else {
+                continue;
+            };
             let reply = Message {
                 flags,
                 source: owned.unwrap_or(request.destination),
                 destination: request.source,
                 set: request.set,
                 command: request.command,
-                payload: self.device_info().encode(),
+                payload,
             };
             frames.extend(reply.frames(reply_id).into_iter().flatten());
         }
         frames
+    }
+    /// Identification finishes and motor-side calibration succeeds after a
+    /// few seconds. Output-shaft calibration ends abnormally to show a failure.
+    fn application_reply(&mut self, command: (u8, u8), p: &[u8]) -> Option<Vec<u8>> {
+        use maintenance::{calibration as cal, identification as id, update};
+        let now = Instant::now();
+        match command {
+            v0::DEVICE_INFO => Some(self.device_info().encode()),
+            update::REQUEST => Some(vec![0]),
+            update::REBOOT => {
+                self.speaks = Speaks::Boot;
+                Some(vec![0])
+            }
+            id::START => {
+                self.identifying = Some(now);
+                Some(vec![0])
+            }
+            id::STATE => {
+                let Some(since) = self.identifying else {
+                    return Some(IDENTIFIED.encode(Status(5)));
+                };
+                let status = if now - since < RUNNING {
+                    Status::RUNNING
+                } else {
+                    Status(0)
+                };
+                Some(IDENTIFIED.encode(status))
+            }
+            cal::START => {
+                let axis = match p.first() {
+                    Some(0) => cal::Axis::Motor,
+                    _ => cal::Axis::Output,
+                };
+                self.calibrating = Some((axis, now));
+                Some(vec![0])
+            }
+            cal::PROGRESS => {
+                let Some((axis, since)) = self.calibrating else {
+                    return Some(vec![5; 14]);
+                };
+                let elapsed = (now - since).as_secs_f32();
+                if axis == cal::Axis::Output && elapsed > 1.5 {
+                    let mut abnormal = vec![1; 14];
+                    abnormal.extend_from_slice(&(-2i32).to_le_bytes());
+                    return Some(abnormal);
+                }
+                if now - since >= RUNNING {
+                    return Some(cal::progress_payload(Status(4), calibration_sample(0.)));
+                }
+                Some(cal::progress_payload(
+                    Status::RUNNING,
+                    calibration_sample(elapsed),
+                ))
+            }
+            cal::MOTOR_TABLE => {
+                let index = usize::from(u16::from_le_bytes([*p.first()?, *p.get(1)?]));
+                let points: Vec<f32> = (0..64)
+                    .map(|i| calibration_error(i as f32 / 64. * TAU))
+                    .collect();
+                let header = cal::Header::Motor {
+                    effective_length: 64,
+                    angle_offset: 0.42,
+                    electrical_offset: 1.57,
+                };
+                Some(cal::page_payload(cal::Axis::Motor, &header, &points, index))
+            }
+            _ => None,
+        }
+    }
+    /// The bootloader takes images named after this device. `SIM-SILENT`
+    /// stops answering during the transfer.
+    fn bootloader_reply(&mut self, command: (u8, u8), p: &[u8]) -> Option<Vec<u8>> {
+        use maintenance::update;
+        match command {
+            v0::DEVICE_INFO => Some(self.device_info().encode()),
+            update::REQUEST => {
+                let request: [u8; 24] = p.get(..24)?.try_into().ok()?;
+                let name: Vec<u8> = request[8..]
+                    .iter()
+                    .copied()
+                    .take_while(|b| *b != 0)
+                    .collect();
+                if name != PROJECT.as_bytes() && name != SILENT {
+                    return Some(vec![12]);
+                }
+                self.upgrade = Some(Upgrade {
+                    length: u32::from_le_bytes(request[..4].try_into().unwrap()) as usize,
+                    version: u32::from_le_bytes(request[4..8].try_into().unwrap()),
+                    silent: name == SILENT,
+                    data: vec![],
+                });
+                Some(vec![0])
+            }
+            update::BEGIN => Some(vec![u8::from(self.upgrade.is_none())]),
+            update::DATA => {
+                let upgrade = self.upgrade.as_mut()?;
+                let seq = p.get(..4)?;
+                let n = usize::from(u16::from_le_bytes([*p.get(4)?, *p.get(5)?]));
+                if upgrade.silent && upgrade.data.len() >= 2 * update::CHUNK {
+                    return None;
+                }
+                upgrade.data.extend_from_slice(p.get(6..6 + n)?);
+                Some([&[0], seq].concat())
+            }
+            update::FINISH => {
+                let upgrade = self.upgrade.as_ref()?;
+                let digest = maintenance::image::Image::new(upgrade.data.clone())
+                    .map(|i| i.digest().to_vec())
+                    .unwrap_or_default();
+                let intact = upgrade.data.len() == upgrade.length && p.get(..32) == Some(&digest);
+                Some(vec![if intact { 0 } else { 9 }])
+            }
+            update::EXECUTE => {
+                let upgrade = self.upgrade.take()?;
+                self.speaks = Speaks::V0(self.home);
+                self.application = upgrade.version;
+                Some(vec![0])
+            }
+            _ => None,
+        }
+    }
+    /// The legacy CAN update: `Aupgrade`, then `OK` per block and `complete`
+    /// after the last. None leaves the frame to the normal handling.
+    fn receive_legacy_update(&mut self, id: u16, data: &[u8]) -> Option<Vec<Frame>> {
+        use maintenance::legacy;
+        let esc = self.number(8) as u16;
+        let boot = StandardId::new(0x7fe).unwrap();
+        let text = |t: &[u8]| Frame::classic(boot, t).unwrap();
+        if id == 0x7ff && *data == legacy::enter_request(StandardId::new(esc)?).data()[..] {
+            self.legacy_upgrade = Some(vec![]);
+            return Some(vec![text(b"Aupgrade")]);
+        }
+        let buffer = self.legacy_upgrade.as_mut().filter(|_| id == esc)?;
+        buffer.extend_from_slice(data);
+        let [0x23, k, 0x23, lo, hi, ..] = buffer[..] else {
+            return Some(vec![]);
+        };
+        let n = usize::from(u16::from_le_bytes([lo, hi]));
+        if buffer.len() < n + 6 {
+            return Some(vec![]);
+        }
+        let block: Vec<u8> = buffer.drain(..n + 6).collect();
+        if legacy::crc8(&block[5..5 + n]) != block[5 + n] {
+            return Some(vec![]);
+        }
+        if k != 0 {
+            return Some(vec![text(b"OK")]);
+        }
+        self.legacy_upgrade = None;
+        Some(vec![text(b"OK"), text(b"complete")])
     }
     /// The reply and the response ID in effect when the request arrived.
     fn receive(&mut self, id: u16, data: &[u8]) -> Option<(StandardId, Vec<u8>)> {
@@ -322,6 +537,10 @@ impl Channel for Simulator {
         }
         let mut replies = vec![];
         for axis in &mut self.axes {
+            if let Some(frames) = axis.receive_legacy_update(id.as_raw(), frame.data()) {
+                replies.extend(frames);
+                continue;
+            }
             if let Some((master, data)) = axis.receive(id.as_raw(), frame.data()) {
                 replies.push(Frame::classic(master, &data).unwrap());
             }
@@ -413,5 +632,120 @@ mod tests {
         };
         assert_eq!(side, Side::Boot);
         assert!(info.without_application());
+    }
+
+    fn v0_motor() -> (Controller<Simulator>, Motor) {
+        let motor = Motor {
+            esc: StandardId::new(1).unwrap(),
+            master: StandardId::ZERO,
+        };
+        (Controller::simulated(Simulator::new(Profile::V0)), motor)
+    }
+
+    fn run(bus: &mut Controller<Simulator>, procedure: &mut impl maintenance::Procedure) {
+        bus.run(procedure, || false, |_| {}, |_| {}).unwrap();
+    }
+
+    #[test]
+    fn identifies_and_calibrates_the_motor_side_and_fails_the_output_shaft() {
+        use maintenance::identification::Identification;
+        let (mut bus, motor) = v0_motor();
+        let mut id = Identification::new(motor.esc, Pair(1, 0)).unwrap();
+        run(&mut bus, &mut id);
+        assert_eq!(id.outcome(), Some(&Ok(IDENTIFIED)));
+
+        let mut cal =
+            calibration::Calibration::new(motor.esc, Pair(1, 0), calibration::Axis::Motor).unwrap();
+        run(&mut bus, &mut cal);
+        let Some(Ok(table)) = cal.outcome() else {
+            panic!("{:?}", cal.outcome())
+        };
+        assert_eq!(table.points.len(), 64);
+        assert!(cal.received() > 10);
+
+        let mut cal =
+            calibration::Calibration::new(motor.esc, Pair(1, 0), calibration::Axis::Output)
+                .unwrap();
+        run(&mut bus, &mut cal);
+        assert_eq!(
+            cal.outcome(),
+            Some(&Err(maintenance::Failure::Abnormal {
+                status: Status(1),
+                detail: Some(-2)
+            }))
+        );
+    }
+
+    fn image(project: &[u8], version: u32) -> maintenance::image::Image {
+        let mut bytes: Vec<u8> = (0..3000).map(|i| (i * 7) as u8).collect();
+        bytes[8..12].copy_from_slice(&version.to_le_bytes());
+        bytes[60..76].fill(0);
+        bytes[60..60 + project.len()].copy_from_slice(project);
+        maintenance::image::Image::new(bytes).unwrap()
+    }
+
+    #[test]
+    fn updates_v0_firmware_through_the_bootloader() {
+        use maintenance::update::{Failure, Update, Updated};
+        let (mut bus, motor) = v0_motor();
+        let side = Side::Normal(Pair(1, 0));
+        let mut update = Update::new(motor.esc, side, image(b"OTHER", 1))
+            .unwrap()
+            .unwrap();
+        run(&mut bus, &mut update);
+        let rejected = Failure::Rejected {
+            command: maintenance::update::REQUEST,
+            code: 12,
+        };
+        assert_eq!(update.outcome(), Some(&Err(rejected)));
+        assert_eq!(update.attempt(), 3);
+        // The device stays in its bootloader and is written from there.
+        let mut update = Update::new(
+            motor.esc,
+            Side::Boot,
+            image(PROJECT.as_bytes(), 0x0302_0006),
+        )
+        .unwrap()
+        .unwrap();
+        run(&mut bus, &mut update);
+        let updated = Updated {
+            application: 0x0302_0006,
+            image_version: Some(0x0302_0006),
+        };
+        assert_eq!(update.outcome(), Some(&Ok(updated)));
+        let detection = bus.detect(motor, |_| {}).unwrap();
+        assert_eq!(detection.v0().unwrap().1.application, 0x0302_0006);
+    }
+
+    #[test]
+    fn a_silent_bootloader_and_a_cancelled_update_are_not_successes() {
+        use maintenance::update::{DATA, Failure, Update};
+        let (mut bus, motor) = v0_motor();
+        let side = Side::Normal(Pair(1, 0));
+        let mut update = Update::new(motor.esc, side, image(SILENT, 1))
+            .unwrap()
+            .unwrap();
+        run(&mut bus, &mut update);
+        assert_eq!(update.outcome(), Some(&Err(Failure::NoReply(DATA))));
+        let image = image(PROJECT.as_bytes(), 2);
+        let mut update = Update::new(motor.esc, Side::Boot, image).unwrap().unwrap();
+        let cancelled = bus.run(&mut update, || true, |_| {}, |_| {});
+        assert!(matches!(cancelled, Err(maintenance::RunError::Cancelled)));
+        assert_eq!(update.outcome(), None);
+    }
+
+    #[test]
+    fn updates_legacy_firmware_in_blocks() {
+        use maintenance::legacy::{BLOCK, LegacyUpdate};
+        let mut bus = Controller::simulated(Simulator::new(Profile::Dm3520));
+        let motor = Motor {
+            esc: StandardId::new(1).unwrap(),
+            master: StandardId::ZERO,
+        };
+        let mut update = LegacyUpdate::new(motor, vec![0x5a; BLOCK * 2 + 100]).unwrap();
+        run(&mut bus, &mut update);
+        let updated = update.outcome().unwrap().as_ref().unwrap();
+        assert_eq!(updated.application, *b"6620");
+        assert_eq!(update.progress(), (BLOCK * 2 + 100, BLOCK * 2 + 100));
     }
 }
