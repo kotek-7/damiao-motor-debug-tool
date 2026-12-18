@@ -60,7 +60,7 @@ fn device_info(info: &DeviceInfo) -> Vec<String> {
 }
 
 /// Legacy versions are ASCII on many firmware versions, otherwise a number.
-fn legacy_version(raw: &[u8; 4]) -> String {
+pub(super) fn legacy_version(raw: &[u8; 4]) -> String {
     let used = raw.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
     if used > 0 && raw[..used].iter().all(u8::is_ascii_graphic) {
         return String::from_utf8_lossy(&raw[..used]).into_owned();

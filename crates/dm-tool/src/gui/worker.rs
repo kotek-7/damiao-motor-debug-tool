@@ -1,4 +1,5 @@
 use super::canopen;
+use super::maintenance;
 use super::queue::{Action as QueueAction, Playback};
 use crate::simulator::{Profile, Simulator};
 use can::{Channel, Frame, Reception, TransportError};
@@ -24,6 +25,7 @@ pub(super) enum Command {
     Write(Motor, Vec<RegisterWrite>),
     Save(Motor),
     Canopen(canopen::Request),
+    Maintain(Motor, maintenance::Task),
 }
 /// Frames sent without waiting, also while an exchange is in progress.
 pub(super) enum Transmit {
@@ -53,6 +55,7 @@ pub(super) enum ResultEvent {
     },
     Saved(Motor),
     Canopen(canopen::Reply),
+    Maintenance(Motor, maintenance::Report),
     Failed(String),
     /// A frame sent in the background did not leave the link.
     Unsent(String),
@@ -251,6 +254,14 @@ fn execute<C: Channel, L: FnMut(Traffic)>(
             Err(e) => ResultEvent::Failed(format!("save unconfirmed: {e}")),
         },
         Command::Canopen(request) => ResultEvent::Canopen(canopen::execute(request, bus, quiet)),
+        Command::Maintain(motor, task) => {
+            let report = |p| {
+                let event = ResultEvent::Maintenance(motor, maintenance::Report::Progress(p));
+                let _ = control.results.send(event);
+            };
+            let finished = maintenance::execute(motor, task, bus, stop, report, quiet);
+            ResultEvent::Maintenance(motor, maintenance::Report::Finished(finished))
+        }
     }
 }
 

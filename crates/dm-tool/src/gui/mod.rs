@@ -4,6 +4,7 @@ mod canopen;
 #[cfg(target_os = "linux")]
 mod devices;
 mod drive;
+mod maintenance;
 mod protocol;
 mod queue;
 mod rate;
@@ -166,6 +167,7 @@ struct App {
     /// Kept for the connection like DMTool's cached detection result.
     protocols: HashMap<Motor, Detection>,
     drives: HashMap<Motor, drive::Drive>,
+    maintenance: HashMap<Motor, maintenance::Panel>,
     waveform: waveform::Waveform,
     reference: reference::Reference,
     streaming: bool,
@@ -207,6 +209,7 @@ impl App {
             panels: HashMap::new(),
             protocols: HashMap::new(),
             drives: HashMap::new(),
+            maintenance: HashMap::new(),
             waveform: Default::default(),
             reference: Default::default(),
             streaming: false,
@@ -330,6 +333,9 @@ impl App {
             }
             self.dropped = worker.dropped.load(Ordering::Relaxed);
         }
+        for panel in self.maintenance.values_mut() {
+            panel.interrupt(&message);
+        }
         self.connected = false;
         self.queue_active = false;
         self.queue_paused = false;
@@ -368,6 +374,7 @@ impl App {
         let mut renamed = None;
         let mut selected = false;
         let mut detected = None;
+        let mut redetect = None;
         while let Ok(result) = worker.results.try_recv() {
             match result {
                 ResultEvent::Periodic(active, status) => {
@@ -431,6 +438,18 @@ impl App {
                     self.busy = false;
                     self.status = self.canopen.finish(reply);
                 }
+                ResultEvent::Maintenance(motor, maintenance::Report::Progress(p)) => {
+                    self.maintenance.entry(motor).or_default().progress(p);
+                }
+                ResultEvent::Maintenance(motor, maintenance::Report::Finished(f)) => {
+                    self.busy = false;
+                    // The firmware may have changed or been left in the bootloader.
+                    if matches!(f, maintenance::Finished::Firmware(_)) {
+                        self.protocols.remove(&motor);
+                        redetect = Some(motor);
+                    }
+                    self.status = self.maintenance.entry(motor).or_default().finish(f);
+                }
                 ResultEvent::Failed(message) => {
                     self.busy = false;
                     self.batch_active = false;
@@ -445,6 +464,8 @@ impl App {
         }
         if let Some(reason) = closed {
             self.close(format!("Disconnected: {reason}"));
+        } else if let Some(motor) = redetect.filter(|m| Some(*m) == self.selected) {
+            self.submit(Command::Detect(motor));
         } else if let Some(motor) = detected.filter(|m| Some(*m) == self.selected) {
             // 検出中に描画された空の表があっても読み出す。
             self.submit(Command::Read(motor));
@@ -472,6 +493,9 @@ impl App {
         }
         if let Some(drive) = self.drives.remove(&from) {
             self.drives.insert(to, drive);
+        }
+        if let Some(panel) = self.maintenance.remove(&from) {
+            self.maintenance.insert(to, panel);
         }
         if self.streaming {
             self.transmit(Transmit::Periodic(None));
@@ -502,6 +526,7 @@ impl App {
             Command::Write(..) => "Writing registers",
             Command::Save(_) => "Saving parameters",
             Command::Canopen(ref request) => request.status(),
+            Command::Maintain(_, ref task) => task.status(),
         };
         let enabling = match &command {
             Command::Canopen(request) => self.canopen.enabling(request),
@@ -516,6 +541,35 @@ impl App {
                 self.batch_active = batch;
                 self.status = status.into();
             }
+        }
+    }
+}
+
+impl App {
+    fn start_maintenance(&mut self, motor: Motor, task: maintenance::Task) {
+        let panel = self.maintenance.entry(motor).or_default();
+        panel.started(&task);
+        self.submit(Command::Maintain(motor, task));
+        if !self.busy {
+            self.maintenance
+                .entry(motor)
+                .or_default()
+                .interrupt("Not started");
+        }
+    }
+    fn cancel_maintenance(&mut self) {
+        if let Some(w) = &self.worker {
+            w.cancel_batch.store(true, Ordering::Release);
+            self.status = "Cancelling".into();
+        }
+    }
+    fn maintenance_page(&mut self, ui: &mut egui::Ui, motor: Motor) {
+        let detection = self.protocols.get(&motor);
+        let panel = self.maintenance.entry(motor).or_default();
+        match panel.show(ui, detection, !self.busy) {
+            Some(maintenance::Output::Start(task)) => self.start_maintenance(motor, task),
+            Some(maintenance::Output::Cancel) => self.cancel_maintenance(),
+            None => {}
         }
     }
 }
@@ -552,6 +606,7 @@ enum Page {
     Traffic,
     Queue,
     Canopen,
+    Maintenance,
     Devices,
     Reference,
     Display,
@@ -1029,6 +1084,12 @@ impl eframe::App for App {
                             ),
                             (Page::Queue, icon::QUEUE, "Raw CAN queue", self.connected),
                             (
+                                Page::Maintenance,
+                                icon::WRENCH,
+                                "Maintenance",
+                                self.connected && self.selected.is_some(),
+                            ),
+                            (
                                 Page::Canopen,
                                 icon::TREE_STRUCTURE,
                                 "CANopen",
@@ -1069,6 +1130,11 @@ impl eframe::App for App {
                         Page::Reference => self.reference_page(ui),
                         Page::Display => self.display_options(ui),
                         Page::Canopen if self.connected => self.canopen_page(ui),
+                        Page::Maintenance if self.connected => {
+                            if let Some(motor) = self.selected {
+                                self.maintenance_page(ui, motor);
+                            }
+                        }
                         Page::Queue if self.connected => {
                             if let Some(action) =
                                 self.queue.show(ui, self.queue_active, self.queue_paused)

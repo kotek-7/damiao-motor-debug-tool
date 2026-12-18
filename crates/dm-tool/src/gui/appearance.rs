@@ -8,7 +8,7 @@ const NORMAL: Color32 = Color32::from_rgb(38, 51, 63);
 const HOVER: Color32 = Color32::from_rgb(47, 64, 79);
 const FOCUS: Color32 = Color32::from_rgb(51, 73, 94);
 const BORDER: Color32 = Color32::from_rgb(178, 195, 209);
-const WARNING: Color32 = Color32::from_rgb(255, 215, 133);
+pub const WARNING: Color32 = Color32::from_rgb(255, 215, 133);
 pub(super) const PLOT: Color32 = Color32::from_rgb(0x7f, 0xb4, 0xf5);
 /// Waveforms read from a file rather than received.
 pub(super) const LOADED: Color32 = Color32::from_rgb(0xf0, 0xa8, 0x6c);
