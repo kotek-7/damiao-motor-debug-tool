@@ -180,9 +180,31 @@ try:
     tab("Close waveform file")
     tab("Disconnect")
     wait("Disconnected by operator", prefix=True)
+    tab("Two CANopen nodes and a motor")
+    tab("Connect")
+    wait("Connected")
+    tab("CANopen")
+    tab("Read EDS from node")
+    wait("Loaded 33 objects from node 2 (0x1021)")
+    tab("PDO mapping")
+    tab("Read from node")
+    wait("TPDO1 of node 2: enabled, 1 entries, 16 bits")
+    edit("Filter", "606")
+    for _ in range(2):
+        tab("6064  Position actual value")
+        tab("Add selected entry")
+    assert any("80 bits mapped" in n for _, n, _, _ in tree()), "no reason before sending"
+    tab("Remove 1")
+    tab("Apply to node")
+    applied = "TPDO1 of node 2 applied and read back: enabled, 2 entries, 64 bits"
+    wait(applied)
+    tab(applied, activate=False)
+    wait_spoken("applied and read back")
+    tab("Disconnect")
+    wait("Disconnected by operator", prefix=True)
     time.sleep(1.4)
     print(
-        "keyboard register edits + driving + waveform files passed",
+        "keyboard register edits + driving + waveform files + CANopen PDO passed",
         flush=True,
     )
 finally:

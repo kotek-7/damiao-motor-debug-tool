@@ -1,5 +1,6 @@
 mod analyzer;
 mod appearance;
+mod canopen;
 #[cfg(target_os = "linux")]
 mod devices;
 mod drive;
@@ -165,6 +166,7 @@ struct App {
     streaming: bool,
     profile: Profile,
     queue: queue::Editor,
+    canopen: canopen::Panel,
     queue_active: bool,
     queue_paused: bool,
     batch_active: bool,
@@ -203,6 +205,7 @@ impl App {
             streaming: false,
             profile: Profile::Dm3520,
             queue: Default::default(),
+            canopen: Default::default(),
             queue_active: false,
             queue_paused: false,
             batch_active: false,
@@ -272,6 +275,7 @@ impl App {
         }
         let display = (self.zoom, self.waveform.visible, self.waveform.rpm);
         let profile = self.profile;
+        let canopen = std::mem::take(&mut self.canopen).reconnected();
         let devices = std::mem::take(&mut self.devices);
         #[cfg(target_os = "linux")]
         let manager = std::mem::take(&mut self.manager);
@@ -292,6 +296,7 @@ impl App {
         }
         (self.zoom, self.waveform.visible, self.waveform.rpm) = display;
         self.profile = profile;
+        self.canopen = canopen;
         self.captured_channel = self.source.channel().to_owned();
         let link = match &self.source {
             Source::Interface(name) => Link::Interface {
@@ -349,6 +354,7 @@ impl App {
         for record in worker.records.try_iter().take(512) {
             self.waveform.observe(&record, &motors);
             self.meter.observe(&record);
+            self.canopen.observe(&record);
             self.history.push(record);
         }
         let mut closed = None;
@@ -402,6 +408,10 @@ impl App {
                 ResultEvent::Saved(motor) => {
                     self.busy = false;
                     self.status = format!("ESC {:03X} parameters saved", motor.esc.as_raw());
+                }
+                ResultEvent::Canopen(reply) => {
+                    self.busy = false;
+                    self.status = self.canopen.finish(reply);
                 }
                 ResultEvent::Failed(message) => {
                     self.busy = false;
@@ -462,11 +472,17 @@ impl App {
             Command::Read(_) => "Reading registers",
             Command::Write(..) => "Writing registers",
             Command::Save(_) => "Saving parameters",
+            Command::Canopen(ref request) => request.status(),
+        };
+        let enabling = match &command {
+            Command::Canopen(request) => self.canopen.enabling(request),
+            _ => None,
         };
         let batch = matches!(command, Command::Read(_) | Command::Write(..));
         if let Some(worker) = &self.worker {
             worker.cancel_batch.store(false, Ordering::Release);
             if worker.commands.try_send(command).is_ok() {
+                self.canopen.driven.extend(enabling);
                 self.busy = true;
                 self.batch_active = batch;
                 self.status = status.into();
@@ -506,6 +522,7 @@ enum Page {
     Drive,
     Traffic,
     Queue,
+    Canopen,
     Devices,
     Display,
 }
@@ -541,6 +558,7 @@ impl App {
                     (Profile::Dm3520, "One DM3520"),
                     (Profile::Shared, "Two motors, one master ID"),
                     (Profile::Distinct, "Two motors, separate master IDs"),
+                    (Profile::Canopen, "Two CANopen nodes and a motor"),
                 ] {
                     ui.radio_value(&mut self.profile, profile, label);
                 }
@@ -750,6 +768,10 @@ impl App {
     fn stop_for(&mut self, action: device_manager::Action) {
         self.transmit(Transmit::Periodic(None));
         self.transmit(Transmit::Queue(queue::Action::Stop));
+        if !self.canopen.driven.is_empty() {
+            let nodes = self.canopen.driven.iter().copied().collect();
+            self.submit(Command::Canopen(canopen::Request::DisableMotors(nodes)));
+        }
         let stopping: Vec<_> = self
             .candidates
             .iter()
@@ -785,6 +807,12 @@ impl App {
                 !answered || self.enabled_since(**m, change.since)
             })
             .map(|m| format!("ESC {:03X}", m.esc.as_raw()))
+            .chain(
+                self.canopen
+                    .driven
+                    .iter()
+                    .map(|node| format!("CANopen {node}")),
+            )
             .collect();
         if !running.is_empty() && self.worker.is_some() && Instant::now() < change.deadline {
             return None;
@@ -872,6 +900,15 @@ impl App {
             }
         });
     }
+    fn canopen_page(&mut self, ui: &mut egui::Ui) {
+        let now = self.worker.as_ref().map_or_default(Worker::elapsed);
+        match self.canopen.show(ui, !self.busy, now) {
+            Some(canopen::Output::Exchange(request)) => self.submit(Command::Canopen(request)),
+            Some(canopen::Output::Transmit(frames)) => self.transmit(Transmit::Once(frames)),
+            Some(canopen::Output::Status(status)) => self.status = status,
+            None => {}
+        }
+    }
     fn traffic(&mut self, ui: &mut egui::Ui) {
         if !self.archives.is_empty() {
             egui::ComboBox::from_label("Traffic session")
@@ -947,6 +984,12 @@ impl eframe::App for App {
                             ),
                             (Page::Queue, icon::QUEUE, "Raw CAN queue", self.connected),
                             (
+                                Page::Canopen,
+                                icon::TREE_STRUCTURE,
+                                "CANopen",
+                                self.connected,
+                            ),
+                            (
                                 Page::Devices,
                                 icon::USB,
                                 "Device manager",
@@ -976,6 +1019,7 @@ impl eframe::App for App {
                         #[cfg(target_os = "linux")]
                         Page::Devices => self.manage_devices(ui),
                         Page::Display => self.display_options(ui),
+                        Page::Canopen if self.connected => self.canopen_page(ui),
                         Page::Queue if self.connected => {
                             if let Some(action) =
                                 self.queue.show(ui, self.queue_active, self.queue_paused)
