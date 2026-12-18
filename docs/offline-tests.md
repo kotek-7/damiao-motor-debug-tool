@@ -25,7 +25,7 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact separate_motor_p
 
 ## GUIと配布パッケージ
 
-`bash scripts/test-orca.sh` は独立したXvfbとD-Busで、探索、失敗行への移動、設定の編集、運転、波形の確認と保存・読込、切断、Referenceの表の行への移動をキーボード操作する。Orca、Speech Dispatcher、eSpeak NG、PythonのPyGObject・AT-SPI、xauth、xwininfo、libXtstを使用する。テーマの指定色と人が実際に見聞きする表示・音声は評価条件が異なる。
+`bash scripts/test-orca.sh` は独立したXvfbとD-Busで、探索、失敗行への移動、設定の編集、運転、波形の確認と保存・読込、CANopenのEDS読込とPDO割当、切断、Referenceの表の行への移動をキーボード操作する。Orca、Speech Dispatcher、eSpeak NG、PythonのPyGObject・AT-SPI、xauth、xwininfo、libXtstを使用する。テーマの指定色と人が実際に見聞きする表示・音声は評価条件が異なる。
 
 `bash packaging/build.sh dist/candidates` はdist、nFPM、cargo-aboutを使用する。`bash packaging/test-distribution.sh dist/candidates` はチェックサムを照合し、UbuntuとFedoraのコンテナでインストール、CLI復号、GUI起動、削除を試す。
 

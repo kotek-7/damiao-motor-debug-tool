@@ -41,7 +41,7 @@ sleep 2
 sleep 1
 '
 
-for phrase in 'Queue completed' '37 complete, 2 failed' '2 complete, 0 failed' 'Periodic transmission stopped' 'Disabled' 'Disconnected by operator' 'State E: Overload'; do
+for phrase in 'Queue completed' '37 complete, 2 failed' '2 complete, 0 failed' 'Periodic transmission stopped' 'Disabled' 'applied and read back' 'Disconnected by operator' 'State E: Overload'; do
     grep -F 'SPEECH OUTPUT:' "$base/orca.log" | grep -F "$phrase" >/dev/null
 done
 python3 - "$base/speech.raw" <<'PYEND'
