@@ -15,6 +15,7 @@
 | 設定 | **Registers** で新しい値を入れて **Write and verify**。電源を切っても残すには、無効にして **Save to motor** を押します。 |
 | 生の通信 | **CAN traffic** で送受信を確認します。再接続前の通信は **Traffic session** で選べます。 |
 | 任意の送信 | **Raw CAN queue** にフレームを並べ、間隔と回数を決めて **Send queue**。 |
+| 保守 | **Maintenance** で同定（**Identify**）、エンコーダ校正、ファームウェアの書換（**Write firmware**）をします。選んだモーターの通信方式で使える操作だけが出ます。同定と校正ではモーターが回ります。 |
 | CANopen | **CANopen** で **Node ID** を選び、**Load EDS** で辞書を開きます。**SDO**・**Network**・**PDO mapping** で読み書き、NMT、PDOの割当をします。 |
 
 [仮想CANで試す](docs/vcan.md)
