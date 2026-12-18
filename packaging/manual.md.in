@@ -11,6 +11,7 @@
 |---|---|
 | 運転と波形 | **Drive and waveforms** で指令値を決め、**Start periodic transmission → Enable**。**Disable** で力が抜けます。 |
 | 波形の保存 | **Waveform file** にCSVのパスを入れて **Save samples**。**Open waveform file** で開き直します。 |
+| フレームの形式 | **Reference** でモードごとの指令と応答の配置、状態の意味、レジスタの範囲を確認します。 |
 | 設定 | **Registers** で新しい値を入れて **Write and verify**。電源を切っても残すには、無効にして **Save to motor** を押します。 |
 | 生の通信 | **CAN traffic** で送受信を確認します。再接続前の通信は **Traffic session** で選べます。 |
 | 任意の送信 | **Raw CAN queue** にフレームを並べ、間隔と回数を決めて **Send queue**。 |

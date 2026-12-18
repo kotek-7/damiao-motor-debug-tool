@@ -181,8 +181,12 @@ try:
     tab("Disconnect")
     wait("Disconnected by operator", prefix=True)
     time.sleep(1.4)
+    tab("Reference")
+    tab("State E: Overload", activate=False)
+    key("Tab")
+    wait_spoken("State E: Overload")
     print(
-        "keyboard register edits + driving + waveform files passed",
+        "keyboard register edits + driving + waveform files + reference passed",
         flush=True,
     )
 finally:

@@ -114,12 +114,16 @@ impl Panel {
     pub fn refuses(&self, mode: Mode) -> bool {
         self.refused_modes.contains(&mode)
     }
+    /// A full-scale value the motor reported. Firmware without the
+    /// register reads it as zero or NaN.
+    pub fn full_scale(&self, rid: u8) -> Option<f32> {
+        self.float(rid).filter(|v| v.is_finite() && *v > 0.)
+    }
     pub fn limits(&self) -> Option<Limits> {
-        let full_scale = |rid| self.float(rid).filter(|v| v.is_finite() && *v > 0.);
         Some(Limits::new(
-            full_scale(21)?,
-            full_scale(22)?,
-            full_scale(23)?,
+            self.full_scale(21)?,
+            self.full_scale(22)?,
+            self.full_scale(23)?,
             self.float(39).unwrap_or(0.),
             self.float(40).unwrap_or(0.),
         ))
