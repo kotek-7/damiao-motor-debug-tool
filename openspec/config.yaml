@@ -1,0 +1,28 @@
+schema: spec-driven
+
+context: |
+  すべての OpenSpec 成果物（proposal、spec、design、tasks）は自然な日本語で記述する。
+  ただし OpenSpec の検証ルールに従い、見出し（`## Purpose`、`## Requirements`、`### Requirement:`、`#### Scenario:`）および規範キーワード（`SHALL`、`MUST`、`WHEN`、`THEN`、`AND`）の形式を保つ。
+  本プロジェクトの対象プラットフォームは Linux（SocketCAN）であり、Windows・UART 経路・変換基板 FW 更新・FW のクラウド取得は対象外とする。
+  CAN フレーム構造・V0 フィールド定義・ファームウェア版の根拠は `docs/can-protocol.md`、`docs/can-fields.md`、`docs/firmware-history.md` に従い、仕様に根拠のない推測を要件に含めない。
+  安全性に関わる挙動（切断時の中断、周期送信中の保守抑止、確認コード、送信前検証、未確認の成功扱いを禁止すること）はシナリオとして明記する。
+
+rules:
+  proposal:
+    - 目的、変更内容、対象外（Out of Scope）を簡潔に明記する。
+  specs:
+    - 各要件は 1 つの独立した振る舞いに絞り、誰が読んでも検証できる具体的な条件と結果を `WHEN` / `THEN` シナリオで書く。
+    - 正常系だけでなく、タイムアウト・切断・範囲外入力・未対応・中止などの境界条件と異常系を含める。
+    - 実装の内部構造（関数名や構造体名）ではなく、外部から観測できる振る舞いとプロトコル契約を記述する。
+  design:
+    - 既存のクレート境界（`can`、`dm-motor`、`dm-tool`）と I/O 分離方針を尊重した設計判断とトレードオフを書く。
+  tasks:
+    - 単体試験・オフライン試験・必要に応じた GUI / vcan 試験とドキュメント同期を含め、1 コミット単位で検証できる粒度に分割する。
+
+operations:
+  apply:
+    guidance:
+      - 実装後は `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、`cargo test --locked --workspace --all-features` で検証する。
+  archive:
+    guidance:
+      - アーカイブ前に `openspec validate --all` が通ることと、`docs/design.md`・`docs/requirements.md`・`README.md` との整合を確認する。
