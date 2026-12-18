@@ -34,14 +34,14 @@ b=$DM_SPEECH_BASE
 speech-dispatcher -s -C "$b/spd" -S "$XDG_RUNTIME_DIR/speechd.sock" -P "$b/spd.pid" -L "$b/log" -t 0 >"$b/dispatch.log" 2>&1 & sp=$!
 trap "kill $sp 2>/dev/null || true" EXIT
 for i in $(seq 1 50); do test -S "$XDG_RUNTIME_DIR/speechd.sock" && break; sleep .1; done
-PYTHONUNBUFFERED=1 /usr/bin/orca --debug-file "$b/orca.log" >"$b/orca.out" 2>&1 & oc=$!
+/usr/bin/orca --debug-file "$b/orca.log" >"$b/orca.out" 2>&1 & oc=$!
 trap "kill $oc $sp 2>/dev/null || true" EXIT
 sleep 2
 /usr/bin/python3 "$DM_UI_DRIVER" >"$b/driver.log" 2>&1
 sleep 1
 '
 
-for phrase in 'Queue completed' '37 complete, 2 failed' '2 complete, 0 failed' 'Periodic transmission stopped' 'Disabled' 'Disconnected by operator'; do
+for phrase in 'Queue completed' '37 complete, 2 failed' '2 complete, 0 failed' 'Periodic transmission stopped' 'Disabled' 'Disconnected by operator' 'State E: Overload'; do
     grep -F 'SPEECH OUTPUT:' "$base/orca.log" | grep -F "$phrase" >/dev/null
 done
 python3 - "$base/speech.raw" <<'PYEND'
