@@ -40,6 +40,7 @@ impl RegisterRead {
 }
 
 mod batch;
+pub mod canopen;
 pub use batch::{BatchRow, RowResult, WriteError};
 mod control;
 pub use control::{Action, Limits, Mode, Setpoint};

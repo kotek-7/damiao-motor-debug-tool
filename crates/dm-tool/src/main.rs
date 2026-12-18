@@ -1,4 +1,6 @@
 //! Configuration and diagnostics of DAMIAO motors over CAN.
+#[cfg(any(target_os = "linux", feature = "gui"))]
+mod canopen_node;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod desktop;
 #[cfg(target_os = "linux")]

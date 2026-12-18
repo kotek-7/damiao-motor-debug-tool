@@ -754,6 +754,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "configparser"
+version = "3.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40f747c3de33d741432bfc02fcdf4ab8f7cf790fac607621c0231a5e00716b61"
+
+[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -958,6 +964,7 @@ name = "dm-motor"
 version = "0.6.0"
 dependencies = [
  "can",
+ "configparser",
 ]
 
 [[package]]
