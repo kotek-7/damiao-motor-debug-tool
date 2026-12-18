@@ -1,3 +1,4 @@
+use crate::canopen_node::SimulatedNode;
 use can::{Channel, Format, Frame, Id, Origin, Reception, StandardId, TransportError};
 use dm_motor::{Mode, Register};
 use std::{
@@ -15,6 +16,8 @@ pub enum Profile {
     /// One geared DM3520 on firmware 6620: MIT mode, response ID 0 and no
     /// reply to status requests.
     Dm3520,
+    /// CANopen nodes 2 and 3 beside one motor in velocity mode.
+    Canopen,
 }
 
 /// Registers live only for this session. Unknown RIDs remain unanswered.
@@ -174,6 +177,7 @@ impl Axis {
 pub(super) struct Simulator {
     queue: VecDeque<Reception>,
     axes: Vec<Axis>,
+    nodes: Vec<SimulatedNode>,
 }
 impl Simulator {
     pub fn new(profile: Profile) -> Self {
@@ -202,11 +206,29 @@ impl Simulator {
                 }
                 vec![axis]
             }
+            Profile::Canopen => vec![Axis::new(1, 2, Mode::Velocity)],
+        };
+        let nodes = match profile {
+            Profile::Canopen => vec![SimulatedNode::new(2), SimulatedNode::new(3)],
+            _ => vec![],
         };
         Self {
             queue: VecDeque::new(),
             axes,
+            nodes,
         }
+    }
+    fn peer(&mut self, frame: Frame) {
+        self.queue.push_back(Reception {
+            origin: Origin::LocalPeer,
+            frame,
+        });
+    }
+    /// Queue the heartbeats that are due.
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let due: Vec<_> = self.nodes.iter_mut().filter_map(|n| n.tick(now)).collect();
+        due.into_iter().for_each(|f| self.peer(f));
     }
 }
 impl Channel for Simulator {
@@ -224,25 +246,33 @@ impl Channel for Simulator {
         if frame.format() != Format::Classic {
             return Ok(());
         }
+        let mut replies = vec![];
         for axis in &mut self.axes {
             if let Some((master, data)) = axis.receive(id.as_raw(), frame.data()) {
-                self.queue.push_back(Reception {
-                    origin: Origin::LocalPeer,
-                    frame: Frame::classic(master, &data).unwrap(),
-                });
+                replies.push(Frame::classic(master, &data).unwrap());
             }
         }
+        replies.extend(self.nodes.iter_mut().filter_map(|n| n.receive(frame)));
+        replies.into_iter().for_each(|f| self.peer(f));
         Ok(())
     }
     fn try_receive(&mut self) -> Result<Option<Reception>, TransportError> {
+        self.tick();
         Ok(self.queue.pop_front())
     }
     fn receive(&mut self, deadline: Instant) -> Result<Reception, TransportError> {
-        if let Some(frame) = self.queue.pop_front() {
-            return Ok(frame);
+        loop {
+            self.tick();
+            if let Some(frame) = self.queue.pop_front() {
+                return Ok(frame);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(TransportError::Timeout);
+            }
+            let wake = self.nodes.iter().filter_map(SimulatedNode::due).min();
+            thread::sleep(wake.map_or(deadline, |w| w.min(deadline)) - now);
         }
-        thread::sleep(deadline.saturating_duration_since(Instant::now()));
-        Err(TransportError::Timeout)
     }
 }
 
@@ -257,13 +287,12 @@ pub fn serve(name: &str, profile: Profile) -> Result<(), TransportError> {
     println!("Ready on {name}");
     io::stdout().flush()?;
     loop {
-        let request = match bus.receive(Instant::now() + Duration::from_secs(1)) {
-            Ok(rx) if rx.origin != Origin::OwnEcho => rx.frame,
-            Ok(_) | Err(TransportError::Timeout) => continue,
-            Err(e) => return Err(e),
-        };
         let deadline = Instant::now() + Duration::from_millis(200);
-        simulator.send(&request, deadline)?;
+        match bus.receive(Instant::now() + Duration::from_millis(50)) {
+            Ok(rx) if rx.origin != Origin::OwnEcho => simulator.send(&rx.frame, deadline)?,
+            Ok(_) | Err(TransportError::Timeout) => {}
+            Err(e) => return Err(e),
+        }
         while let Some(rx) = simulator.try_receive()? {
             if rx.origin == Origin::LocalPeer {
                 bus.send(&rx.frame, deadline)?;
