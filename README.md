@@ -53,7 +53,7 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 1. 変換基板をつなぎ、**Device manager** でモーターと同じ速度を選んで <kbd>Start at</kbd> を押します。SLCANの基板は **Attach SLCAN adapter** で割り当てます。リンクがすでに起動していれば不要です。
 2. **CAN devices** でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、見つかったモーターの設定が読み出されます。
 
-モーターは **ESC · Master** の組で表示されます。ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。
+モーターは **ESC · Master** の組で表示されます。ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。その下には、モーターが応答した通信方式（従来方式またはV0）とファームウェアの版が出ます。
 
 ### 動かして波形を見る
 
