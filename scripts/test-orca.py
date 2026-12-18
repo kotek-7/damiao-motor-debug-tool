@@ -183,9 +183,10 @@ try:
     time.sleep(1.4)
     tab("Reference")
     tab("State E: Overload", activate=False)
-    # Keep focus on the last state until Orca has processed the preceding row.
-    wait_spoken("State D: Communication lost")
-    time.sleep(1.4)
+    # Orca handles a focus change after the next event and writes its log
+    # late; test-orca.sh checks this row after exit.
+    key("Tab")
+    time.sleep(5)
     print(
         "keyboard register edits + driving + waveform files + reference passed",
         flush=True,
