@@ -6,7 +6,7 @@ use super::{
 use can::Origin;
 use dm_motor::{Feedback, Limits, Motor, Traffic, state_text};
 use eframe::egui;
-use egui_plot::{AxisHints, Line, LineStyle, Plot};
+use egui_plot::{AxisHints, GridInput, Line, LineStyle, Plot, uniform_grid_spacer};
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
@@ -95,6 +95,24 @@ fn slope(start: Sample, end: Sample, index: usize, units: Units) -> Option<f64> 
     (dt > 0.).then(|| (end.values(units)[index] - start.values(units)[index]) / dt)
 }
 const SERIES: [&str; 5] = ["Position", "Velocity", "Torque", "MOS", "Winding"];
+/// Grid steps that label three to five values on the vertical axis. The
+/// default decimal steps label only 0 on spans such as ±4 or ±8.
+fn value_steps(input: GridInput) -> [f64; 3] {
+    let (low, high) = input.bounds;
+    let rough = (high - low) / 5.;
+    if !rough.is_finite() || rough <= 0. {
+        let base = input.base_step_size.abs();
+        return [base, base * 10., base * 100.];
+    }
+    let power = 10f64.powf(rough.log10().floor());
+    let (mantissa, divisions) = [(1., 5.), (2., 4.), (5., 5.), (10., 5.)]
+        .into_iter()
+        .find(|(m, _)| m * power >= rough)
+        .unwrap_or((10., 5.));
+    let step = mantissa * power;
+    [step / divisions, step, step * 10.]
+}
+
 pub(super) const VISIBLE_SAMPLES: [usize; 4] = [25, 100, 500, 4096];
 pub(super) struct Waveform {
     samples: VecDeque<Sample>,
@@ -261,6 +279,7 @@ impl Waveform {
                         .label_spacing(12.0..=20.0)
                         .min_thickness(64.),
                 ])
+                .y_grid_spacer(uniform_grid_spacer(value_steps))
                 .include_y(low - margin)
                 .include_y(high + margin)
                 .show(ui, |plot| {
@@ -449,6 +468,21 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vertical_axis_labels_a_few_round_values() {
+        let steps = |low, high| {
+            value_steps(GridInput {
+                bounds: (low, high),
+                base_step_size: 0.1,
+            })[1]
+        };
+        assert_eq!(steps(-4.5, 4.5), 2.);
+        assert_eq!(steps(-8., 8.), 5.);
+        assert_eq!(steps(-2.2, 1.7), 1.);
+        assert_eq!(steps(-0.3, 0.3), 0.2);
+        assert_eq!(steps(30., 33.), 1.);
+        assert_eq!(steps(1., 1.), 1.);
+    }
     #[test]
     fn measured_limits_slope_and_non_overwriting_csv() {
         let id = can::StandardId::new(1).unwrap();
