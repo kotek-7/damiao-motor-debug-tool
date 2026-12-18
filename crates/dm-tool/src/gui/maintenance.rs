@@ -9,6 +9,7 @@ use dm_motor::maintenance::{
     identification::{self, Identification, Identified},
     image::{Image, Magic},
     legacy::{self, LegacyUpdate},
+    special::{self, Calibration6012, Model},
     update::{self, Update},
 };
 use dm_motor::v0::{Pair, version_text};
@@ -19,7 +20,10 @@ use std::time::{Duration, Instant};
 
 pub(super) enum Task {
     Identify(Pair),
+    IdentifySpecial(Model),
     Calibrate(Pair, Axis),
+    Calibrate6012(special::Axis),
+    CalibrateH6215,
     Update(Side, Image),
     UpdateLegacy(Image),
 }
@@ -27,8 +31,10 @@ pub(super) enum Task {
 impl Task {
     pub fn status(&self) -> &'static str {
         match self {
-            Self::Identify(_) => "Identifying parameters",
-            Self::Calibrate(..) => "Calibrating the encoder",
+            Self::Identify(_) | Self::IdentifySpecial(_) => "Identifying parameters",
+            Self::Calibrate(..) | Self::Calibrate6012(_) | Self::CalibrateH6215 => {
+                "Calibrating the encoder"
+            }
             Self::Update(..) | Self::UpdateLegacy(_) => "Updating the firmware",
         }
     }
@@ -36,7 +42,10 @@ impl Task {
     fn kind(&self) -> Kind {
         match self {
             Self::Identify(_) => Kind::Identification,
+            Self::IdentifySpecial(model) => Kind::SpecialIdentification(*model),
             Self::Calibrate(_, axis) => Kind::Calibration(*axis),
+            Self::Calibrate6012(axis) => Kind::Calibration6012(*axis),
+            Self::CalibrateH6215 => Kind::CalibrationH6215,
             Self::Update(..) | Self::UpdateLegacy(_) => Kind::Firmware,
         }
     }
@@ -52,11 +61,16 @@ pub(super) struct Progress {
     fraction: Option<f32>,
     /// Calibration samples since the previous report.
     samples: Vec<Sample>,
+    /// 6012 calibration angle reports since the previous report.
+    special_samples: Vec<special::Angles>,
 }
 
 pub(super) enum Finished {
     Identified(Result<Identified, String>),
+    IdentifiedSpecial(Model, Result<(), String>),
     Calibrated(Axis, Result<Table, String>),
+    Calibrated6012(special::Axis, Result<special::Table, String>),
+    CalibratedH6215(Result<(), String>),
     /// The version read back, or why the update did not complete.
     Firmware(Result<String, String>),
 }
@@ -67,6 +81,7 @@ struct Throttle<F> {
     last: Option<Instant>,
     phase: String,
     samples: Vec<Sample>,
+    special_samples: Vec<special::Angles>,
     seen: usize,
 }
 
@@ -77,6 +92,7 @@ impl<F: FnMut(Progress)> Throttle<F> {
             last: None,
             phase: String::new(),
             samples: vec![],
+            special_samples: vec![],
             seen: 0,
         }
     }
@@ -91,10 +107,12 @@ impl<F: FnMut(Progress)> Throttle<F> {
         self.last = Some(Instant::now());
         self.phase.clone_from(&phase);
         let samples = std::mem::take(&mut self.samples);
+        let special_samples = std::mem::take(&mut self.special_samples);
         (self.send)(Progress {
             phase,
             fraction,
             samples,
+            special_samples,
         });
     }
 
@@ -114,6 +132,22 @@ impl<F: FnMut(Progress)> Throttle<F> {
             }
         };
         self.offer(phase, fraction);
+    }
+
+    fn calibration_6012(&mut self, c: &Calibration6012) {
+        let new = c.received() - self.seen;
+        self.seen = c.received();
+        let kept = c.samples();
+        self.special_samples
+            .extend_from_slice(&kept[kept.len().saturating_sub(new)..]);
+        let phase = if c.collected() > 0 {
+            format!("Reading 6012 table · {} points", c.collected())
+        } else if let Some(progress) = c.progress() {
+            format!("Calibrating 6012 · progress {progress}")
+        } else {
+            "Waiting for 0x7FE reports".into()
+        };
+        self.offer(phase, None);
     }
 }
 
@@ -147,6 +181,27 @@ pub(super) fn execute<C: Channel>(
             );
             Finished::Identified(conclude(run, p.outcome().cloned(), procedure_stopped))
         }
+        Task::IdentifySpecial(model) => {
+            let Some(frame) = model.identification() else {
+                return Finished::IdentifiedSpecial(
+                    model,
+                    Err("this model has no legacy CAN identification request".into()),
+                );
+            };
+            let mut p = special::Request::new(frame);
+            let run = bus.run(
+                &mut p,
+                cancelled,
+                |_| throttle.offer("Sending request".into(), None),
+                trace,
+            );
+            let result = match run {
+                Ok(()) if p.sent() => Ok(()),
+                Ok(()) => Err("request was not sent".into()),
+                Err(e) => Err(e.to_string()),
+            };
+            Finished::IdentifiedSpecial(model, result)
+        }
         Task::Calibrate(pair, axis) => {
             let Some(mut p) = Calibration::new(motor.esc, pair, axis) else {
                 return Finished::Calibrated(axis, Err(NO_V0_ID.into()));
@@ -154,6 +209,27 @@ pub(super) fn execute<C: Channel>(
             let run = bus.run(&mut p, cancelled, |p| throttle.calibration(p), trace);
             throttle.offer(String::new(), None);
             Finished::Calibrated(axis, conclude(run, p.outcome().cloned(), procedure_stopped))
+        }
+        Task::Calibrate6012(axis) => {
+            let mut p = Calibration6012::new(motor.esc, axis);
+            let run = bus.run(&mut p, cancelled, |p| throttle.calibration_6012(p), trace);
+            throttle.offer(String::new(), None);
+            Finished::Calibrated6012(axis, conclude(run, p.outcome().cloned(), procedure_stopped))
+        }
+        Task::CalibrateH6215 => {
+            let mut p = special::Request::new(special::calibration_6215(motor.esc));
+            let run = bus.run(
+                &mut p,
+                cancelled,
+                |_| throttle.offer("Sending H6215 calibration request".into(), None),
+                trace,
+            );
+            let result = match run {
+                Ok(()) if p.sent() => Ok(()),
+                Ok(()) => Err("request was not sent".into()),
+                Err(e) => Err(e.to_string()),
+            };
+            Finished::CalibratedH6215(result)
         }
         Task::Update(side, image) => {
             let mut p = match Update::new(motor.esc, side, image) {
@@ -252,7 +328,10 @@ fn legacy_updated(u: &legacy::Updated) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Identification,
+    SpecialIdentification(Model),
     Calibration(Axis),
+    Calibration6012(special::Axis),
+    CalibrationH6215,
     Firmware,
 }
 
@@ -297,10 +376,15 @@ fn offer(detection: Option<&Detection>) -> Offer {
 pub(super) struct Panel {
     path: String,
     image: Option<Result<Image, String>>,
+    model: Model,
     running: Option<Running>,
     samples: Vec<Sample>,
+    special_samples: Vec<special::Angles>,
     identified: Option<Result<Identified, String>>,
+    special_identified: Option<(Model, Result<(), String>)>,
     calibrated: Option<(Axis, Result<Table, String>)>,
+    special_calibrated: Option<(special::Axis, Result<special::Table, String>)>,
+    special_h6215: Option<Result<(), String>>,
     firmware: Option<Result<String, String>>,
 }
 
@@ -309,10 +393,16 @@ impl Panel {
         let kind = task_kind.kind();
         match kind {
             Kind::Identification => self.identified = None,
+            Kind::SpecialIdentification(_) => self.special_identified = None,
             Kind::Calibration(_) => {
                 self.calibrated = None;
                 self.samples.clear();
             }
+            Kind::Calibration6012(_) => {
+                self.special_calibrated = None;
+                self.special_samples.clear();
+            }
+            Kind::CalibrationH6215 => self.special_h6215 = None,
             Kind::Firmware => self.firmware = None,
         }
         self.running = Some(Running {
@@ -325,6 +415,7 @@ impl Panel {
 
     pub fn progress(&mut self, p: Progress) {
         self.samples.extend(p.samples);
+        self.special_samples.extend(p.special_samples);
         if let Some(r) = &mut self.running
             && !p.phase.is_empty()
         {
@@ -338,7 +429,12 @@ impl Panel {
         self.running = None;
         let (name, failure) = match &finished {
             Finished::Identified(r) => ("Identification", r.as_ref().err()),
+            Finished::IdentifiedSpecial(_, r) => {
+                ("Legacy identification request", r.as_ref().err())
+            }
             Finished::Calibrated(_, r) => ("Calibration", r.as_ref().err()),
+            Finished::Calibrated6012(_, r) => ("6012 calibration", r.as_ref().err()),
+            Finished::CalibratedH6215(r) => ("H6215 calibration request", r.as_ref().err()),
             Finished::Firmware(r) => ("Firmware update", r.as_ref().err()),
         };
         let status = match failure {
@@ -347,7 +443,10 @@ impl Panel {
         };
         match finished {
             Finished::Identified(r) => self.identified = Some(r),
+            Finished::IdentifiedSpecial(model, r) => self.special_identified = Some((model, r)),
             Finished::Calibrated(axis, r) => self.calibrated = Some((axis, r)),
+            Finished::Calibrated6012(axis, r) => self.special_calibrated = Some((axis, r)),
+            Finished::CalibratedH6215(r) => self.special_h6215 = Some(r),
             Finished::Firmware(r) => self.firmware = Some(r),
         }
         status
@@ -361,7 +460,12 @@ impl Panel {
         let text = format!("{reason} during “{}”; the result is unknown", running.phase);
         match running.kind {
             Kind::Identification => self.identified = Some(Err(text)),
+            Kind::SpecialIdentification(model) => {
+                self.special_identified = Some((model, Err(text)))
+            }
             Kind::Calibration(axis) => self.calibrated = Some((axis, Err(text))),
+            Kind::Calibration6012(axis) => self.special_calibrated = Some((axis, Err(text))),
+            Kind::CalibrationH6215 => self.special_h6215 = Some(Err(text)),
             Kind::Firmware => self.firmware = Some(Err(text)),
         }
     }
@@ -396,19 +500,198 @@ impl Panel {
         output
     }
 
-    fn procedures(&self, ui: &mut egui::Ui, offer: Offer, idle: bool) -> Option<Output> {
-        let Offer::V0(pair) = offer else {
-            ui.label(match offer {
-                Offer::Legacy => {
-                    "Identification and calibration use V0 commands; this motor answers the legacy protocol."
+    fn procedures(&mut self, ui: &mut egui::Ui, offer: Offer, idle: bool) -> Option<Output> {
+        match offer {
+            Offer::V0(pair) => {
+                let output = self.identification(ui, pair, idle);
+                ui.add_space(8.);
+                self.calibration(ui, pair, idle).or(output)
+            }
+            Offer::Legacy => self.legacy_procedures(ui, idle),
+            _ => {
+                ui.label("Identification and calibration need the application; this motor answers only from its bootloader.");
+                None
+            }
+        }
+    }
+
+    fn legacy_procedures(&mut self, ui: &mut egui::Ui, idle: bool) -> Option<Output> {
+        let mut output = None;
+        appearance::group(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Legacy motor model");
+                for model in Model::ALL {
+                    if ui
+                        .add_enabled(
+                            idle,
+                            egui::Button::selectable(self.model == model, model.name()),
+                        )
+                        .clicked()
+                    {
+                        self.model = model;
+                    }
                 }
-                _ => "Identification and calibration need the application; this motor answers only from its bootloader.",
             });
-            return None;
+            if self.model.identification().is_none() && self.model.calibration().is_none() {
+                ui.label(format!(
+                    "{} legacy identification and calibration use UART; no CAN path is defined.",
+                    self.model.name()
+                ));
+            }
+        });
+        if self.model.identification().is_some() {
+            ui.add_space(8.);
+            output = self.legacy_identification(ui, idle).or(output);
+        }
+        if let Some(kind) = self.model.calibration() {
+            ui.add_space(8.);
+            output = self.legacy_calibration(ui, kind, idle).or(output);
+        }
+        output
+    }
+
+    fn legacy_identification(&self, ui: &mut egui::Ui, idle: bool) -> Option<Output> {
+        let mut output = None;
+        let model = self.model;
+        appearance::group(ui, |ui| {
+            let note = match model {
+                Model::F12 => "0x7FF · 01 00 55 5B 01 (motor ID 1) · no CAN reply defined",
+                Model::H6215 => "0x7FF · 01 00 99 (motor ID 1) · no CAN reply defined",
+                _ => "",
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("{} Parameter identification", icon::RULER));
+                let label = format!("Identify ({})", model.name());
+                if appearance::button(ui, idle, icon::PLAY, &label).clicked() {
+                    output = Some(Output::Start(Task::IdentifySpecial(model)));
+                }
+                ui.label(format!("{} Motor turns · no load", icon::WARNING));
+            });
+            ui.label(note);
+            if let Some(r) = self.running(|k| matches!(k, Kind::SpecialIdentification(_))) {
+                output = Self::activity(ui, r).or(output.take());
+            }
+            if let Some((sent_model, result)) = &self.special_identified {
+                match result {
+                    Ok(()) => appearance::status(
+                        ui,
+                        &format!(
+                            "{} {} identification request sent · motor sends no CAN completion reply",
+                            icon::CHECK_CIRCLE,
+                            sent_model.name()
+                        ),
+                    ),
+                    Err(e) => appearance::status(ui, &format!("Failed: {e}")),
+                }
+            }
+        });
+        output
+    }
+
+    fn legacy_calibration(
+        &self,
+        ui: &mut egui::Ui,
+        kind: special::LegacyCalibration,
+        idle: bool,
+    ) -> Option<Output> {
+        let mut output = None;
+        appearance::group(ui, |ui| match kind {
+            special::LegacyCalibration::Reported => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("{} F12 / 6012 encoder calibration", icon::COMPASS));
+                    for (axis, label) in [
+                        (special::Axis::Motor, "Calibrate motor side (55 5A)"),
+                        (special::Axis::Output, "Calibrate output shaft (55 5C)"),
+                    ] {
+                        if appearance::button(ui, idle, icon::PLAY, label).clicked() {
+                            output = Some(Output::Start(Task::Calibrate6012(axis)));
+                        }
+                    }
+                    ui.label(format!("{} Motor turns · no load", icon::WARNING));
+                });
+                if let Some(r) = self.running(|k| matches!(k, Kind::Calibration6012(_))) {
+                    output = Self::activity(ui, r).or(output.take());
+                }
+                if let Some((axis, result)) = &self.special_calibrated {
+                    match result {
+                        Ok(table) => special_table_summary(ui, *axis, table),
+                        Err(e) => appearance::status(ui, &format!("Failed: {e}")),
+                    }
+                }
+                self.special_calibration_plot(ui);
+            }
+            special::LegacyCalibration::Request => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("{} H6215 encoder calibration", icon::COMPASS));
+                    if appearance::button(ui, idle, icon::PLAY, "Calibrate H6215 (66)").clicked() {
+                        output = Some(Output::Start(Task::CalibrateH6215));
+                    }
+                    ui.label(format!("{} Motor turns · no load", icon::WARNING));
+                });
+                ui.label("0x7FF · eL eH 66 · no CAN reply defined");
+                if let Some(r) = self.running(|k| k == Kind::CalibrationH6215) {
+                    output = Self::activity(ui, r).or(output.take());
+                }
+                match &self.special_h6215 {
+                    Some(Ok(())) => appearance::status(
+                        ui,
+                        &format!(
+                            "{} H6215 calibration request sent · motor sends no CAN completion reply",
+                            icon::CHECK_CIRCLE
+                        ),
+                    ),
+                    Some(Err(e)) => appearance::status(ui, &format!("Failed: {e}")),
+                    None => {}
+                }
+            }
+        });
+        output
+    }
+
+    fn special_calibration_plot(&self, ui: &mut egui::Ui) {
+        let table = match &self.special_calibrated {
+            Some((axis, Ok(table))) => Some((*axis, table)),
+            _ => None,
         };
-        let output = self.identification(ui, pair, idle);
-        ui.add_space(8.);
-        self.calibration(ui, pair, idle).or(output)
+        if table.is_none() && self.special_samples.is_empty() {
+            return;
+        }
+        let (title, x_name, y_name) = match table {
+            Some(_) => ("6012 calibration table", "Point", "Value (rad)"),
+            None => (
+                "6012 angle report during calibration",
+                "Angle 1 (rad)",
+                "Angle 3 (rad)",
+            ),
+        };
+        let plot = Plot::new("calibration-6012")
+            .height(160.)
+            .x_axis_label(x_name)
+            .y_axis_label(y_name)
+            .show(ui, |plot| match table {
+                Some((_, t)) => {
+                    let points: Vec<[f64; 2]> = t
+                        .points
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| v.map(|y| [i as f64, f64::from(y)]))
+                        .collect();
+                    plot.line(Line::new(title, points).color(appearance::PLOT));
+                }
+                None => {
+                    let points: Vec<[f64; 2]> = self
+                        .special_samples
+                        .iter()
+                        .map(|s| [f64::from(s[0]), f64::from(s[2])])
+                        .collect();
+                    plot.points(
+                        Points::new(title, points)
+                            .color(appearance::PLOT)
+                            .radius(1.5),
+                    );
+                }
+            });
+        appearance::name(&plot.response, title);
     }
 
     fn running(&self, kind: impl Fn(Kind) -> bool) -> Option<&Running> {
@@ -680,6 +963,32 @@ fn table_summary(ui: &mut egui::Ui, axis: Axis, table: &Table) {
     appearance::status(ui, &format!("{} {}", icon::CHECK_CIRCLE, facts.join(" · ")));
 }
 
+fn special_table_summary(ui: &mut egui::Ui, axis: special::Axis, table: &special::Table) {
+    let side = match axis {
+        special::Axis::Motor => "Motor side",
+        special::Axis::Output => "Output shaft",
+    };
+    let present = table.points.iter().flatten().count();
+    let missing = table.points.len().saturating_sub(present);
+    let peak = table
+        .points
+        .iter()
+        .flatten()
+        .fold(0f32, |m, v| m.max(v.abs()));
+    let mut facts = vec![
+        format!("6012 {side} calibrated"),
+        format!("{present} points"),
+        format!("peak |value| {peak:.5} rad"),
+    ];
+    if missing > 0 {
+        facts.push(format!("{missing} missing"));
+    }
+    if let Some(progress) = table.progress {
+        facts.push(format!("progress {progress}"));
+    }
+    appearance::status(ui, &format!("{} {}", icon::CHECK_CIRCLE, facts.join(" · ")));
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{App, Command, Page, Source, wait};
@@ -783,5 +1092,35 @@ mod tests {
             panic!()
         };
         assert!(e.contains("result is unknown"), "{e}");
+    }
+
+    #[test]
+    fn legacy_6012_calibration_and_special_requests_run_on_the_worker() {
+        let (mut app, motor) = connect(Profile::Dm3520);
+        for axis in [special::Axis::Motor, special::Axis::Output] {
+            app.only_mut()
+                .start_maintenance(motor, Task::Calibrate6012(axis));
+            wait(&mut app, |app| !app.only().busy);
+            let panel = &app.only().maintenance[&motor];
+            let Some((got_axis, Ok(table))) = &panel.special_calibrated else {
+                panic!("{}", app.only().status);
+            };
+            assert_eq!(*got_axis, axis);
+            assert_eq!(table.points.len(), 64);
+        }
+        app.only_mut()
+            .start_maintenance(motor, Task::IdentifySpecial(Model::F12));
+        wait(&mut app, |app| !app.only().busy);
+        assert!(matches!(
+            app.only().maintenance[&motor].special_identified,
+            Some((Model::F12, Ok(())))
+        ));
+        app.only_mut()
+            .start_maintenance(motor, Task::CalibrateH6215);
+        wait(&mut app, |app| !app.only().busy);
+        assert!(matches!(
+            app.only().maintenance[&motor].special_h6215,
+            Some(Ok(()))
+        ));
     }
 }

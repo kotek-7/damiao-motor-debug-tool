@@ -4,6 +4,7 @@ use dm_motor::maintenance::{
     self, Status, calibration,
     identification::Identified,
     parameter::{self as v0param, Ack, Entry, Field, Value},
+    special,
 };
 use dm_motor::v0::{self, DeviceInfo, FLAG_BOOT, Message, Pair, Reassembler};
 use dm_motor::{Mode, Register};
@@ -587,6 +588,55 @@ impl Axis {
         self.legacy_upgrade = None;
         Some(vec![text(b"OK"), text(b"complete")])
     }
+    /// F12 / 6012 legacy calibration over 0x7FF/0x7FE.
+    fn receive_legacy_special(&mut self, id: u16, data: &[u8]) -> Option<Vec<Frame>> {
+        if self.speaks == Speaks::Boot || id != 0x7ff {
+            return None;
+        }
+        let esc = StandardId::new(self.number(8) as u16)?;
+        let axis = [special::Axis::Motor, special::Axis::Output]
+            .into_iter()
+            .find(|&a| data == special::calibration_6012(esc, a).data())?;
+        let mut frames = Vec::with_capacity(80);
+        // Progress reports.
+        match axis {
+            special::Axis::Motor => {
+                frames.push(special::report_frame(axis, 0x01, [50, 0, 0, 0, 0, 0]));
+                frames.push(special::report_frame(axis, 0x01, [100, 0, 0, 0, 0, 0]));
+            }
+            special::Axis::Output => {
+                frames.push(special::report_frame(axis, 0x01, [50, 0, 0, 0, 0, 0]));
+                frames.push(special::report_frame(axis, 0x01, [100, 0, 0, 0, 0, 0]));
+            }
+        }
+        // Angle samples during calibration.
+        for step in 0..8u32 {
+            let reference = step as f32 / 8. * TAU;
+            let err = calibration_error(reference);
+            let feedback = (reference - err).rem_euclid(TAU);
+            let [r0, r1] = special::counts(special::Axis::Output, reference);
+            let [f0, f1] = special::counts(special::Axis::Output, feedback);
+            let [v0, v1] = match axis {
+                special::Axis::Motor => special::counts(axis, err),
+                special::Axis::Output => special::counts(axis, (reference + err).rem_euclid(TAU)),
+            };
+            frames.push(special::report_frame(axis, 0x02, [r0, r1, f0, f1, v0, v1]));
+        }
+        // Table points: 64 entries. Motor ends with FF; output ends after 3F.
+        for i in 0..64u8 {
+            let angle = f32::from(i) / 64. * TAU;
+            let value = match axis {
+                special::Axis::Motor => calibration_error(angle),
+                special::Axis::Output => (0.01 + calibration_error(angle)).max(0.),
+            };
+            let [lo, hi] = special::counts(axis, value);
+            frames.push(special::report_frame(axis, 0x03, [i, lo, hi, 0, 0, 0]));
+        }
+        if axis == special::Axis::Motor {
+            frames.push(special::report_frame(axis, 0x03, [0xff, 0, 0, 0, 0, 0]));
+        }
+        Some(frames)
+    }
     /// The reply and the response ID in effect when the request arrived.
     fn receive(&mut self, id: u16, data: &[u8]) -> Option<(StandardId, Vec<u8>)> {
         if self.speaks == Speaks::Boot {
@@ -708,6 +758,10 @@ impl Channel for Simulator {
         let mut replies = vec![];
         for axis in &mut self.axes {
             if let Some(frames) = axis.receive_legacy_update(id.as_raw(), frame.data()) {
+                replies.extend(frames);
+                continue;
+            }
+            if let Some(frames) = axis.receive_legacy_special(id.as_raw(), frame.data()) {
                 replies.extend(frames);
                 continue;
             }
@@ -994,5 +1048,25 @@ mod tests {
         let updated = update.outcome().unwrap().as_ref().unwrap();
         assert_eq!(updated.application, *b"6620");
         assert_eq!(update.progress(), (BLOCK * 2 + 100, BLOCK * 2 + 100));
+    }
+
+    #[test]
+    fn calibrates_6012_motor_side_and_output_shaft_over_legacy_can() {
+        let mut bus = Controller::simulated(Simulator::new(Profile::Dm3520));
+        let esc = StandardId::new(1).unwrap();
+        for axis in [special::Axis::Motor, special::Axis::Output] {
+            let mut cal = special::Calibration6012::new(esc, axis);
+            run(&mut bus, &mut cal);
+            let Some(Ok(table)) = cal.outcome() else {
+                panic!("{axis:?}: {:?}", cal.outcome());
+            };
+            assert_eq!(table.points.len(), 64);
+            assert!(table.points.iter().all(Option::is_some));
+            assert_eq!(table.progress, Some(100));
+            assert_eq!(cal.received(), 8);
+        }
+        let mut req = special::Request::new(special::Model::F12.identification().unwrap());
+        run(&mut bus, &mut req);
+        assert!(req.sent());
     }
 }
