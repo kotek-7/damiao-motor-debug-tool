@@ -51,3 +51,5 @@ data = Path(sys.argv[1]).read_bytes()
 assert any(data), "no synthesized audio samples"
 print(f"{len(data)} bytes of PCM captured")
 PYEND
+# 合格時は大きい音声と実行ファイルの複製を消し、ログは残す。
+rm -f "$base/speech.raw" "$base/dm-tool"
