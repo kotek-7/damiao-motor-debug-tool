@@ -83,7 +83,7 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 
 <img src="docs/images/gui-registers.png" align="right" width="400" alt="設定の一覧。現在値の横に新しい値の入力欄が並ぶ">
 
-**Registers** で **New value** に値を入れ、<kbd>Write and verify</kbd> を押します。1項目ごとに応答と再読値を照合し、一致した項目だけを完了と数えます。失敗した項目は理由とともに先頭へ並びます。
+**Registers** で **New value** に値を入れ、<kbd>Write and verify</kbd> を押します。1項目ごとに応答と再読値を照合し、一致した項目だけを完了と数えます。失敗した項目は理由とともに先頭へ並びます。V0のモーターでは **V0 parameters** でキー番号の範囲（例 `0-15`）を指定して読み書き・再読照合・保存・初期化もできます。
 
 書き込んだ値は電源を切ると失われます。残すには、モーターを無効にして <kbd>Save to motor</kbd> を押します。
 
@@ -143,17 +143,21 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 
 ノードの中断はコードと意味で、1秒以内に応答がなければ中断を送ってタイムアウトとして示します。SDOの応答はCOB-IDで照合するので、同じリンクのモーターの応答とは混ざりません。
 
-### 同定・校正・ファームウェアの書換
+### 同定・校正・周波数掃引・ファームウェアの書換
 
-**Maintenance** には、選んだモーターが応答した通信方式で使える操作だけが出ます。方式が決まらないモーターには何も行いません。
+**Maintenance** には、選んだモーターが応答した通信方式で使える操作だけが出ます。方式が決まらないモーターには何も行いません。周期送信中は保守操作を開始できません。モーターが回る操作は、既定で4桁の確認コードの入力を求めます（**Display** で切り替えられます）。
 
 | 操作 | V0 | 従来方式 | 結果 |
 |---|---|---|---|
-| <kbd>Identify</kbd> | ○ | — | 相抵抗、インダクタンス、磁束、粘性係数など10項目。単位はモーターの返した値のまま |
-| <kbd>Calibrate motor side</kbd> / <kbd>Calibrate output shaft</kbd> | ○ | — | 実行中は基準角に対する角度誤差を、完了後は補正表をグラフで示す |
+| <kbd>Identify</kbd> | ○ | 機種選択（F12／6012、H6215） | V0は相抵抗・インダクタンス・磁束・粘性係数など10項目。従来方式の対応機種は要求フレームを送信 |
+| <kbd>Identify then calibrate motor side</kbd> | ○ | — | 同定が成功したときだけ続けてモーター側を校正 |
+| <kbd>Calibrate motor side</kbd> / <kbd>Calibrate output shaft</kbd> | ○ | F12／6012、H6215 | 実行中の角度誤差と完了後の補正表をグラフで示し、RMS・Peak-to-Peak・THDと高調波スペクトルを計算 |
+| <kbd>Inspect output shaft table</kbd> / <kbd>Read motor table</kbd> | ○ | — | モーターを回さずに保存済みの補正表と係数を読み出して品質・高調波を解析 |
+| <kbd>Modulate motor side</kbd> / <kbd>Modulate output shaft</kbd> | ○ | — | エンコーダ変調を実行し、完了結果と詳細を表示 |
+| <kbd>Run frequency sweep</kbd> | ○ | — | 位置・電流・速度ループのボーデ線図（ゲイン・位相）、不採用点の理由別記号、−3 dB 帯域幅・余裕を表示し、CSVに保存 |
 | <kbd>Write firmware</kbd> | ○ | ○ | 書き換えた後に読み直した版 |
 
-同定と校正ではモーターが回ります。負荷を外してから始めてください。
+同定・校正・変調・周波数掃引ではモーターが回ります。負荷を外してから始めてください。従来方式の通常・6216・3816はCANの校正・同定経路を持たないため、画面にUARTが必要である旨を示します。
 
 ファームウェアは **Firmware file** にパスを入れて <kbd>Open</kbd> を押すと、大きさとイメージの版、プロジェクト名が出ます。先頭に `DMKJ`／`JKMD` がなければ警告しますが、受け付けるかどうかはモーター側が決めます。書換は進捗を示し、終わると版を読み直します。V0のモーターはブートローダーへ切り替えてから書き、従来方式のモーターは8 KiBずつ送ります。
 
