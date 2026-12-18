@@ -45,6 +45,8 @@ mod control;
 pub use control::{Action, Limits, Mode, Setpoint};
 mod controller;
 pub use controller::{Controller, ReadError, Traffic};
+mod detect;
+pub use detect::{Detection, Protocol, Side};
 mod discovery;
 pub use discovery::{Candidate, Discovery};
 mod feedback;
@@ -53,6 +55,7 @@ mod layout;
 pub use layout::{Encoding, FEEDBACK, Field, Scale};
 mod registers;
 pub use registers::{Bound, InvalidValue, Kind, REGISTERS, Range, Register, RegisterWrite};
+pub mod v0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Motor {

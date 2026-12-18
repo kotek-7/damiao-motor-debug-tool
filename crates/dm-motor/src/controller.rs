@@ -116,34 +116,44 @@ impl<C: Channel> Controller<C> {
         })
     }
 
-    fn transaction<T>(
+    pub(crate) fn transaction<T>(
         &mut self,
         frame: Frame,
         deadline: Instant,
         mut trace: impl FnMut(Traffic),
-        decode: impl Fn(&Frame) -> Option<T>,
+        mut decode: impl FnMut(&Frame) -> Option<T>,
     ) -> Result<T, ReadError> {
-        // Packets queued before this request cannot answer it.
-        loop {
-            if Instant::now() >= deadline {
-                return Err(TransportError::Timeout.into());
-            }
-            match self.channel.try_receive()? {
-                Some(rx) => trace(Traffic::Received(rx)),
-                None => break,
-            }
-        }
+        self.drain(deadline, &mut trace)?;
         self.channel.send(&frame, deadline)?;
         trace(Traffic::Submitted(frame));
         loop {
             let rx = self.channel.receive(deadline)?;
-            let eligible = rx.origin == Origin::Bus
-                || (self.accept_local_peer && rx.origin == Origin::LocalPeer);
-            let value = eligible.then(|| decode(&rx.frame)).flatten();
+            let value = self.eligible(&rx).then(|| decode(&rx.frame)).flatten();
             trace(Traffic::Received(rx));
             if let Some(value) = value {
                 return Ok(value);
             }
         }
+    }
+
+    /// Packets queued before a request cannot answer it.
+    pub(crate) fn drain(
+        &mut self,
+        deadline: Instant,
+        mut trace: impl FnMut(Traffic),
+    ) -> Result<(), TransportError> {
+        loop {
+            if Instant::now() >= deadline {
+                return Err(TransportError::Timeout);
+            }
+            match self.channel.try_receive()? {
+                Some(rx) => trace(Traffic::Received(rx)),
+                None => return Ok(()),
+            }
+        }
+    }
+
+    pub(crate) fn eligible(&self, rx: &Reception) -> bool {
+        rx.origin == Origin::Bus || (self.accept_local_peer && rx.origin == Origin::LocalPeer)
     }
 }

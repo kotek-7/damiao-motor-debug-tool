@@ -1,4 +1,5 @@
 use can::{Channel, Format, Frame, Id, Origin, Reception, StandardId, TransportError};
+use dm_motor::v0::{self, DeviceInfo, FLAG_BOOT, Message, Pair, Reassembler};
 use dm_motor::{Mode, Register};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -15,10 +16,24 @@ pub enum Profile {
     /// One geared DM3520 on firmware 6620: MIT mode, response ID 0 and no
     /// reply to status requests.
     Dm3520,
+    /// One motor that also answers the V0 device information.
+    V0,
+}
+
+/// How a simulated motor answers the protocol detection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Speaks {
+    Legacy,
+    /// Legacy commands and V0 at this destination pair.
+    V0(Pair),
+    /// Only the bootloader answers, on 0x7FD with the boot flag.
+    Boot,
 }
 
 /// Registers live only for this session. Unknown RIDs remain unanswered.
 struct Axis {
+    speaks: Speaks,
+    parser: Reassembler,
     registers: BTreeMap<u8, [u8; 4]>,
     answers_status: bool,
     enabled: bool,
@@ -31,7 +46,7 @@ struct Axis {
 
 impl Axis {
     fn new(esc: u32, master: u32, mode: Mode) -> Self {
-        let mut registers: BTreeMap<u8, [u8; 4]> = (0..=36).map(|rid| (rid, [0; 4])).collect();
+        let mut registers: BTreeMap<u8, [u8; 4]> = (0..=37).map(|rid| (rid, [0; 4])).collect();
         for (rid, v) in [
             (21, 12.5f32),
             (22, 30.),
@@ -48,6 +63,8 @@ impl Axis {
             registers.insert(rid, v.to_le_bytes());
         }
         Self {
+            speaks: Speaks::Legacy,
+            parser: Reassembler::default(),
             registers,
             answers_status: true,
             enabled: false,
@@ -139,8 +156,56 @@ impl Axis {
             _ => None,
         }
     }
+    fn device_info(&self) -> DeviceInfo {
+        let application = match self.speaks {
+            Speaks::Boot => u32::MAX,
+            _ => 0x0302_0005,
+        };
+        DeviceInfo {
+            hardware: 0x0100_0000,
+            bootloader: 0x0102_0000,
+            application,
+            hardware_info: "SIM-HW".into(),
+            device_info: "SIM-MOTOR".into(),
+        }
+    }
+    /// Frames answering a V0 request. Replies go to the requesting pair.
+    fn receive_v0(&mut self, id: u16, data: &[u8]) -> Vec<Frame> {
+        let esc = StandardId::new(self.number(8) as u16).unwrap_or(StandardId::ZERO);
+        let (reply_id, flags, owned) = match self.speaks {
+            Speaks::V0(pair) if Some(id) == v0::request_id(esc).map(|i| i.as_raw()) => {
+                (0x7b0 + (esc.as_raw() & 0xff), 0, Some(pair))
+            }
+            Speaks::Boot if id == v0::BOOT_ID.as_raw() => (0x7fd, FLAG_BOOT, None),
+            _ => return vec![],
+        };
+        let Some(reply_id) = StandardId::new(reply_id) else {
+            return vec![];
+        };
+        let mut frames = vec![];
+        for request in self.parser.feed(data, Instant::now()) {
+            if (request.set, request.command) != v0::DEVICE_INFO
+                || owned.is_some_and(|p| p != request.destination)
+            {
+                continue;
+            }
+            let reply = Message {
+                flags,
+                source: owned.unwrap_or(request.destination),
+                destination: request.source,
+                set: request.set,
+                command: request.command,
+                payload: self.device_info().encode(),
+            };
+            frames.extend(reply.frames(reply_id).into_iter().flatten());
+        }
+        frames
+    }
     /// The reply and the response ID in effect when the request arrived.
     fn receive(&mut self, id: u16, data: &[u8]) -> Option<(StandardId, Vec<u8>)> {
+        if self.speaks == Speaks::Boot {
+            return None;
+        }
         self.advance();
         let esc = self.number(8);
         let master = StandardId::new(self.number(7) as u16)?;
@@ -202,6 +267,15 @@ impl Simulator {
                 }
                 vec![axis]
             }
+            Profile::V0 => {
+                let mut axis = Axis::new(1, 0, Mode::Velocity);
+                axis.speaks = Speaks::V0(Pair(1, 0));
+                axis.registers.insert(14, *b"sim0");
+                for rid in [39, 40] {
+                    axis.registers.insert(rid, 100f32.to_le_bytes());
+                }
+                vec![axis]
+            }
         };
         Self {
             queue: VecDeque::new(),
@@ -225,12 +299,15 @@ impl Channel for Simulator {
             return Ok(());
         }
         for axis in &mut self.axes {
-            if let Some((master, data)) = axis.receive(id.as_raw(), frame.data()) {
-                self.queue.push_back(Reception {
-                    origin: Origin::LocalPeer,
-                    frame: Frame::classic(master, &data).unwrap(),
-                });
-            }
+            let reply = axis.receive(id.as_raw(), frame.data());
+            let reply = reply.map(|(master, data)| Frame::classic(master, &data).unwrap());
+            let replies = reply
+                .into_iter()
+                .chain(axis.receive_v0(id.as_raw(), frame.data()));
+            self.queue.extend(replies.map(|frame| Reception {
+                origin: Origin::LocalPeer,
+                frame,
+            }));
         }
         Ok(())
     }
@@ -269,5 +346,45 @@ pub fn serve(name: &str, profile: Profile) -> Result<(), TransportError> {
                 bus.send(&rx.frame, deadline)?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dm_motor::{Controller, Motor, Protocol, Side};
+
+    fn detect(speaks: Speaks) -> Protocol {
+        let mut simulator = Simulator::new(Profile::Dm3520);
+        simulator.axes[0].speaks = speaks;
+        let motor = Motor {
+            esc: StandardId::new(1).unwrap(),
+            master: StandardId::ZERO,
+        };
+        let detection = Controller::simulated(simulator).detect(motor, |_| {});
+        detection.unwrap().protocol
+    }
+
+    #[test]
+    fn answers_the_detection_as_configured() {
+        assert_eq!(
+            detect(Speaks::Legacy),
+            Protocol::Legacy {
+                application: *b"6620",
+                bootloader: [0; 4]
+            }
+        );
+        for pair in v0::DESTINATIONS {
+            let Protocol::V0 { side, info } = detect(Speaks::V0(pair)) else {
+                panic!("{pair}");
+            };
+            assert_eq!(side, Side::Normal(pair));
+            assert_eq!(v0::version_text(info.application), "3.2.0.5");
+        }
+        let Protocol::V0 { side, info } = detect(Speaks::Boot) else {
+            panic!("boot");
+        };
+        assert_eq!(side, Side::Boot);
+        assert!(info.without_application());
     }
 }

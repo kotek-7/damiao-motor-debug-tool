@@ -1,7 +1,9 @@
 use super::queue::{Action as QueueAction, Playback};
 use crate::simulator::{Profile, Simulator};
 use can::{Channel, Frame, Reception, TransportError};
-use dm_motor::{BatchRow, Candidate, Controller, Discovery, Motor, RegisterWrite, Traffic};
+use dm_motor::{
+    BatchRow, Candidate, Controller, Detection, Discovery, Motor, RegisterWrite, Traffic,
+};
 use std::{
     collections::VecDeque,
     sync::{
@@ -16,6 +18,7 @@ use std::{
 /// Exchanges that wait for replies. They run one at a time.
 pub(super) enum Command {
     Discover,
+    Detect(Motor),
     Read(Motor),
     Write(Motor, Vec<RegisterWrite>),
     Save(Motor),
@@ -39,6 +42,7 @@ pub(super) enum ResultEvent {
     Queue(bool, bool, String),
     Periodic(bool, String),
     Found(Vec<Candidate>),
+    Detected(Detection),
     Batch {
         motor: Motor,
         /// The IDs in effect after the batch.
@@ -225,6 +229,10 @@ fn execute<C: Channel, L: FnMut(Traffic)>(
         Command::Discover => match Discovery::scan(bus.channel(), local_peers, quiet) {
             Ok(scan) => ResultEvent::Found(scan.candidates().to_vec()),
             Err(e) => ResultEvent::Failed(e.to_string()),
+        },
+        Command::Detect(motor) => match bus.detect(motor, quiet) {
+            Ok(detection) => ResultEvent::Detected(detection),
+            Err(e) => ResultEvent::Failed(format!("protocol detection: {e}")),
         },
         Command::Read(motor) => ResultEvent::Batch {
             motor,
@@ -443,7 +451,7 @@ fn next_slot(previous: Instant, now: Instant, interval: Duration) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dm_motor::{Action, Feedback, Limits, Mode, RowResult, Setpoint};
+    use dm_motor::{Action, Feedback, Limits, Mode, Protocol, RowResult, Setpoint};
 
     fn wait<T>(worker: &Worker, mut pick: impl FnMut(ResultEvent) -> Option<T>) -> T {
         let end = Instant::now() + Duration::from_secs(10);
@@ -489,6 +497,13 @@ mod tests {
         assert_eq!(found.len(), expected);
         let motors: Vec<_> = found.iter().map(|c| c.motor).collect();
         let motor = motors[0];
+        worker.commands.send(Command::Detect(motor)).unwrap();
+        let detected = wait(worker, |e| match e {
+            ResultEvent::Detected(d) => Some(d),
+            _ => None,
+        });
+        assert_eq!(detected.motor, motor);
+        assert!(!matches!(detected.protocol, Protocol::Undetermined { .. }));
         let rows = read(worker, motor);
         let raw = |rid| match rows.iter().find(|r| r.rid == rid).unwrap().result {
             RowResult::Read(raw) => raw,
@@ -541,7 +556,11 @@ mod tests {
 
     #[test]
     fn drives_while_reading_registers() {
-        for (profile, motors) in [(Profile::Dm3520, 1), (Profile::Distinct, 2)] {
+        for (profile, motors) in [
+            (Profile::Dm3520, 1),
+            (Profile::Distinct, 2),
+            (Profile::V0, 1),
+        ] {
             session(&Worker::open(Link::Simulator(profile)), motors);
         }
     }
