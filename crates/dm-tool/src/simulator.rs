@@ -3,6 +3,7 @@ use can::{Channel, Format, Frame, Id, Origin, Reception, StandardId, TransportEr
 use dm_motor::maintenance::{
     self, Status, calibration,
     identification::Identified,
+    modulation,
     parameter::{self as v0param, Ack, Entry, Field, Value},
     special,
 };
@@ -167,6 +168,7 @@ struct Axis {
     application: u32,
     identifying: Option<Instant>,
     calibrating: Option<(calibration::Axis, Instant)>,
+    modulating: Option<(calibration::Axis, Instant)>,
     upgrade: Option<Upgrade>,
     /// Block bytes of a legacy update in progress.
     legacy_upgrade: Option<Vec<u8>>,
@@ -206,6 +208,7 @@ impl Axis {
             application: 0x0302_0005,
             identifying: None,
             calibrating: None,
+            modulating: None,
             upgrade: None,
             legacy_upgrade: None,
             parser: Reassembler::default(),
@@ -437,6 +440,51 @@ impl Axis {
                     electrical_offset: 1.57,
                 };
                 Some(cal::page_payload(cal::Axis::Motor, &header, &points, index))
+            }
+            cal::OUTPUT_TABLE => {
+                let index = usize::from(u16::from_le_bytes([*p.first()?, *p.get(1)?]));
+                let points: Vec<f32> = (0..64)
+                    .map(|i| {
+                        let a = i as f32 / 64. * TAU;
+                        0.0025 * (2. * a).sin() + 0.0008 * (5. * a).cos()
+                    })
+                    .collect();
+                let header = cal::Header::Output {
+                    p6: 1,
+                    p7: true,
+                    coefficients: [0.001, -0.0005, 0.0025, 0., 0.0008, 0., 0.],
+                };
+                Some(cal::page_payload(
+                    cal::Axis::Output,
+                    &header,
+                    &points,
+                    index,
+                ))
+            }
+            modulation::START => {
+                if p.len() < 5 {
+                    return None;
+                }
+                let output = u32::from_le_bytes(p[1..5].try_into().ok()?) != 0;
+                let axis = if output {
+                    cal::Axis::Output
+                } else {
+                    cal::Axis::Motor
+                };
+                self.modulating = Some((axis, now));
+                Some(modulation::reply_payload(Status(0), 0).to_vec())
+            }
+            modulation::STATE => {
+                let Some((axis, since)) = self.modulating else {
+                    return Some(modulation::reply_payload(Status(5), 0).to_vec());
+                };
+                let status = if now - since < Duration::from_millis(600) {
+                    Status::RUNNING
+                } else {
+                    Status(4)
+                };
+                let detail = i32::from(axis == cal::Axis::Output);
+                Some(modulation::reply_payload(status, detail).to_vec())
             }
             _ => None,
         }
@@ -1068,5 +1116,34 @@ mod tests {
         let mut req = special::Request::new(special::Model::F12.identification().unwrap());
         run(&mut bus, &mut req);
         assert!(req.sent());
+    }
+
+    #[test]
+    fn modulates_encoder_and_inspects_output_shaft_table() {
+        let (mut bus, motor) = v0_motor();
+        let mut inspect =
+            calibration::Calibration::read_table(motor.esc, Pair(1, 0), calibration::Axis::Output)
+                .unwrap();
+        run(&mut bus, &mut inspect);
+        let Some(Ok(table)) = inspect.outcome() else {
+            panic!("{:?}", inspect.outcome());
+        };
+        assert_eq!(table.points.len(), 64);
+        assert!(matches!(
+            table.header,
+            calibration::Header::Output { p7: true, .. }
+        ));
+
+        for axis in [calibration::Axis::Motor, calibration::Axis::Output] {
+            let mut m = modulation::Modulation::new(motor.esc, Pair(1, 0), axis).unwrap();
+            run(&mut bus, &mut m);
+            assert_eq!(
+                m.outcome(),
+                Some(&Ok(modulation::Modulated {
+                    axis,
+                    detail: i32::from(axis == calibration::Axis::Output),
+                }))
+            );
+        }
     }
 }

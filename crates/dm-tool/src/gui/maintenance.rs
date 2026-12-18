@@ -9,6 +9,7 @@ use dm_motor::maintenance::{
     identification::{self, Identification, Identified},
     image::{Image, Magic},
     legacy::{self, LegacyUpdate},
+    modulation::{self, Modulated, Modulation},
     special::{self, Calibration6012, Model},
     update::{self, Update},
 };
@@ -23,6 +24,8 @@ pub(super) enum Task {
     IdentifySpecial(Model),
     IdentifyThenCalibrate(Pair),
     Calibrate(Pair, Axis),
+    InspectTable(Pair, Axis),
+    Modulate(Pair, Axis),
     Calibrate6012(special::Axis),
     CalibrateH6215,
     Update(Side, Image),
@@ -37,6 +40,9 @@ impl Task {
             Self::Calibrate(..) | Self::Calibrate6012(_) | Self::CalibrateH6215 => {
                 "Calibrating the encoder"
             }
+            Self::InspectTable(_, Axis::Output) => "Inspecting the output shaft",
+            Self::InspectTable(_, Axis::Motor) => "Reading the motor-side calibration table",
+            Self::Modulate(..) => "Modulating the encoder",
             Self::Update(..) | Self::UpdateLegacy(_) => "Updating the firmware",
         }
     }
@@ -46,7 +52,8 @@ impl Task {
             Self::Identify(_) => Kind::Identification,
             Self::IdentifySpecial(model) => Kind::SpecialIdentification(*model),
             Self::IdentifyThenCalibrate(_) => Kind::Sequence,
-            Self::Calibrate(_, axis) => Kind::Calibration(*axis),
+            Self::Calibrate(_, axis) | Self::InspectTable(_, axis) => Kind::Calibration(*axis),
+            Self::Modulate(_, axis) => Kind::Modulation(*axis),
             Self::Calibrate6012(axis) => Kind::Calibration6012(*axis),
             Self::CalibrateH6215 => Kind::CalibrationH6215,
             Self::Update(..) | Self::UpdateLegacy(_) => Kind::Firmware,
@@ -54,7 +61,10 @@ impl Task {
     }
 
     fn requires_confirmation(&self) -> bool {
-        !matches!(self, Self::Update(..) | Self::UpdateLegacy(_))
+        !matches!(
+            self,
+            Self::InspectTable(..) | Self::Update(..) | Self::UpdateLegacy(_)
+        )
     }
 }
 
@@ -82,6 +92,7 @@ pub(super) enum Finished {
         calibrated: Option<Result<Table, String>>,
     },
     Calibrated(Axis, Result<Table, String>),
+    Modulated(Axis, Result<Modulated, String>),
     Calibrated6012(special::Axis, Result<special::Table, String>),
     CalibratedH6215(Result<(), String>),
     /// The version read back, or why the update did not complete.
@@ -283,6 +294,32 @@ pub(super) fn execute<C: Channel>(
             throttle.offer(String::new(), None);
             Finished::Calibrated(axis, conclude(run, p.outcome().cloned(), procedure_stopped))
         }
+        Task::InspectTable(pair, axis) => {
+            let Some(mut p) = Calibration::read_table(motor.esc, pair, axis) else {
+                return Finished::Calibrated(axis, Err(NO_V0_ID.into()));
+            };
+            let run = bus.run(&mut p, cancelled, |p| throttle.calibration(p), trace);
+            throttle.offer(String::new(), None);
+            Finished::Calibrated(axis, conclude(run, p.outcome().cloned(), |e| e.to_string()))
+        }
+        Task::Modulate(pair, axis) => {
+            let Some(mut p) = Modulation::new(motor.esc, pair, axis) else {
+                return Finished::Modulated(axis, Err(NO_V0_ID.into()));
+            };
+            let run = bus.run(
+                &mut p,
+                cancelled,
+                |p| {
+                    let phase = match p.stage() {
+                        modulation::Stage::Starting => "Starting encoder modulation",
+                        _ => "Modulating encoder",
+                    };
+                    throttle.offer(phase.into(), None);
+                },
+                trace,
+            );
+            Finished::Modulated(axis, conclude(run, p.outcome().cloned(), procedure_stopped))
+        }
         Task::Calibrate6012(axis) => {
             let mut p = Calibration6012::new(motor.esc, axis);
             let run = bus.run(&mut p, cancelled, |p| throttle.calibration_6012(p), trace);
@@ -404,6 +441,7 @@ enum Kind {
     SpecialIdentification(Model),
     Sequence,
     Calibration(Axis),
+    Modulation(Axis),
     Calibration6012(special::Axis),
     CalibrationH6215,
     Firmware,
@@ -518,6 +556,7 @@ pub(super) struct Panel {
     identified: Option<Result<Identified, String>>,
     special_identified: Option<(Model, Result<(), String>)>,
     calibrated: Option<(Axis, Result<Table, String>)>,
+    modulated: Option<(Axis, Result<Modulated, String>)>,
     special_calibrated: Option<(special::Axis, Result<special::Table, String>)>,
     special_h6215: Option<Result<(), String>>,
     firmware: Option<Result<String, String>>,
@@ -541,6 +580,7 @@ impl Panel {
                 self.calibrated = None;
                 self.samples.clear();
             }
+            Kind::Modulation(_) => self.modulated = None,
             Kind::Calibration6012(_) => {
                 self.special_calibrated = None;
                 self.special_samples.clear();
@@ -587,6 +627,7 @@ impl Panel {
             } => ("Calibration", Some(e)),
             Finished::Sequence { .. } => ("Identification and calibration", None),
             Finished::Calibrated(_, r) => ("Calibration", r.as_ref().err()),
+            Finished::Modulated(_, r) => ("Encoder modulation", r.as_ref().err()),
             Finished::Calibrated6012(_, r) => ("6012 calibration", r.as_ref().err()),
             Finished::CalibratedH6215(r) => ("H6215 calibration request", r.as_ref().err()),
             Finished::Firmware(r) => ("Firmware update", r.as_ref().err()),
@@ -608,6 +649,7 @@ impl Panel {
                 }
             }
             Finished::Calibrated(axis, r) => self.calibrated = Some((axis, r)),
+            Finished::Modulated(axis, r) => self.modulated = Some((axis, r)),
             Finished::Calibrated6012(axis, r) => self.special_calibrated = Some((axis, r)),
             Finished::CalibratedH6215(r) => self.special_h6215 = Some(r),
             Finished::Firmware(r) => self.firmware = Some(r),
@@ -634,6 +676,7 @@ impl Panel {
                 }
             }
             Kind::Calibration(axis) => self.calibrated = Some((axis, Err(text))),
+            Kind::Modulation(axis) => self.modulated = Some((axis, Err(text))),
             Kind::Calibration6012(axis) => self.special_calibrated = Some((axis, Err(text))),
             Kind::CalibrationH6215 => self.special_h6215 = Some(Err(text)),
             Kind::Firmware => self.firmware = Some(Err(text)),
@@ -697,9 +740,11 @@ impl Panel {
                     ui.add_space(8.);
                 }
                 let ready = idle && confirmed;
-                let output = self.identification(ui, pair, ready);
+                let mut output = self.identification(ui, pair, ready);
                 ui.add_space(8.);
-                self.calibration(ui, pair, ready).or(output)
+                output = self.calibration(ui, pair, idle, ready).or(output);
+                ui.add_space(8.);
+                self.modulation(ui, pair, ready).or(output)
             }
             Offer::Legacy => {
                 if require_confirmation
@@ -964,12 +1009,21 @@ impl Panel {
         output
     }
 
-    fn calibration(&self, ui: &mut egui::Ui, pair: Pair, idle: bool) -> Option<Output> {
+    fn calibration(
+        &self,
+        ui: &mut egui::Ui,
+        pair: Pair,
+        inspect_idle: bool,
+        ready: bool,
+    ) -> Option<Output> {
         let mut output = None;
         appearance::group(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("{} Encoder calibration", icon::COMPASS));
-                if appearance::button(ui, idle, icon::PLAY, "Identify then calibrate motor side")
+                ui.strong(format!(
+                    "{} Encoder calibration & inspection",
+                    icon::COMPASS
+                ));
+                if appearance::button(ui, ready, icon::PLAY, "Identify then calibrate motor side")
                     .clicked()
                 {
                     output = Some(Output::Start(Task::IdentifyThenCalibrate(pair)));
@@ -978,11 +1032,33 @@ impl Panel {
                     (Axis::Motor, "Calibrate motor side"),
                     (Axis::Output, "Calibrate output shaft"),
                 ] {
-                    if appearance::button(ui, idle, icon::PLAY, label).clicked() {
+                    if appearance::button(ui, ready, icon::PLAY, label).clicked() {
                         output = Some(Output::Start(Task::Calibrate(pair, axis)));
                     }
                 }
                 ui.label(format!("{} Motor turns · no load", icon::WARNING));
+            });
+            ui.horizontal_wrapped(|ui| {
+                if appearance::button(
+                    ui,
+                    inspect_idle,
+                    icon::MAGNIFYING_GLASS,
+                    "Inspect output shaft table (01/08)",
+                )
+                .clicked()
+                {
+                    output = Some(Output::Start(Task::InspectTable(pair, Axis::Output)));
+                }
+                if appearance::button(
+                    ui,
+                    inspect_idle,
+                    icon::MAGNIFYING_GLASS,
+                    "Read motor table (01/01)",
+                )
+                .clicked()
+                {
+                    output = Some(Output::Start(Task::InspectTable(pair, Axis::Motor)));
+                }
             });
             if let Some(r) = self.running(|k| matches!(k, Kind::Calibration(_) | Kind::Sequence)) {
                 output = Self::activity(ui, r).or(output.take());
@@ -994,6 +1070,48 @@ impl Panel {
                 }
             }
             self.calibration_plot(ui);
+        });
+        output
+    }
+
+    fn modulation(&self, ui: &mut egui::Ui, pair: Pair, ready: bool) -> Option<Output> {
+        let mut output = None;
+        appearance::group(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!(
+                    "{} Encoder modulation (01/0C · 01/0D)",
+                    icon::WAVE_SINE
+                ));
+                for (axis, label) in [
+                    (Axis::Motor, "Modulate motor side"),
+                    (Axis::Output, "Modulate output shaft"),
+                ] {
+                    if appearance::button(ui, ready, icon::PLAY, label).clicked() {
+                        output = Some(Output::Start(Task::Modulate(pair, axis)));
+                    }
+                }
+                ui.label(format!("{} Motor turns · no load", icon::WARNING));
+            });
+            if let Some(r) = self.running(|k| matches!(k, Kind::Modulation(_))) {
+                output = Self::activity(ui, r).or(output.take());
+            }
+            if let Some((axis, result)) = &self.modulated {
+                let side = match axis {
+                    Axis::Motor => "Motor side",
+                    Axis::Output => "Output shaft",
+                };
+                match result {
+                    Ok(m) => appearance::status(
+                        ui,
+                        &format!(
+                            "{} {side} modulated · detail {}",
+                            icon::CHECK_CIRCLE,
+                            m.detail
+                        ),
+                    ),
+                    Err(e) => appearance::status(ui, &format!("Failed: {e}")),
+                }
+            }
         });
         output
     }
@@ -1385,5 +1503,25 @@ mod tests {
         let panel = &app.only().maintenance[&motor];
         assert!(matches!(panel.identified, Some(Err(_))));
         assert!(panel.calibrated.is_none());
+    }
+
+    #[test]
+    fn output_shaft_inspection_and_modulation_run_on_the_worker() {
+        let (mut app, motor) = connect(Profile::V0);
+        app.only_mut()
+            .start_maintenance(motor, Task::InspectTable(Pair(1, 0), Axis::Output));
+        wait(&mut app, |app| !app.only().busy);
+        let Some((Axis::Output, Ok(table))) = &app.only().maintenance[&motor].calibrated else {
+            panic!("{}", app.only().status);
+        };
+        assert_eq!(table.points.len(), 64);
+
+        app.only_mut()
+            .start_maintenance(motor, Task::Modulate(Pair(1, 0), Axis::Output));
+        wait(&mut app, |app| !app.only().busy);
+        let Some((Axis::Output, Ok(m))) = &app.only().maintenance[&motor].modulated else {
+            panic!("{}", app.only().status);
+        };
+        assert_eq!(m.detail, 1);
     }
 }

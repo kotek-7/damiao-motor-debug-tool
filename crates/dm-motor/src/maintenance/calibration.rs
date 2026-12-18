@@ -128,6 +128,14 @@ impl Calibration {
         })
     }
 
+    /// Reads the stored calibration table (01/01 or 01/08) without starting
+    /// a new calibration run. Useful for inspecting the output shaft table.
+    pub fn read_table(esc: StandardId, destination: Pair, axis: Axis) -> Option<Self> {
+        let mut this = Self::new(esc, destination, axis)?;
+        this.stage = Stage::Collecting { index: 0 };
+        Some(this)
+    }
+
     pub fn axis(&self) -> Axis {
         self.axis
     }
@@ -274,7 +282,10 @@ impl Calibration {
 
 impl Procedure for Calibration {
     fn begin(&mut self, _: Instant) -> Step {
-        self.send(START, &[self.axis as u8, LAYOUT], START_WAIT)
+        match self.stage {
+            Stage::Collecting { index } => self.query_page(index),
+            _ => self.send(START, &[self.axis as u8, LAYOUT], START_WAIT),
+        }
     }
 
     fn receive(&mut self, frame: &Frame, now: Instant) -> Option<Step> {
@@ -518,5 +529,52 @@ mod tests {
         let p = page_payload(Axis::Motor, &motor_header(), &[], 0);
         feed(&mut c, reply(MOTOR_TABLE, &p, false), now);
         assert!(matches!(c.outcome(), Some(Err(Failure::Invalid(_)))));
+    }
+
+    #[test]
+    fn read_table_inspects_output_shaft_without_starting_calibration() {
+        let now = Instant::now();
+        let mut c = Calibration::read_table(esc(), Pair(1, 0), Axis::Output).unwrap();
+        let first = sent(&c.begin(now));
+        assert_eq!(
+            (first.set, first.command, first.payload),
+            (1, 8, vec![0, 0, 0, 1, 1])
+        );
+        let header = Header::Output {
+            p6: 3,
+            p7: true,
+            coefficients: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7],
+        };
+        let points: Vec<f32> = (0..40).map(|i| i as f32 * 0.001).collect();
+        let next = sent(
+            &feed(
+                &mut c,
+                reply(
+                    OUTPUT_TABLE,
+                    &page_payload(Axis::Output, &header, &points, 0),
+                    false,
+                ),
+                now,
+            )
+            .unwrap(),
+        );
+        assert_eq!((next.command, next.payload), (8, vec![32, 0, 0, 1, 1]));
+        assert_eq!(
+            feed(
+                &mut c,
+                reply(
+                    OUTPUT_TABLE,
+                    &page_payload(Axis::Output, &header, &points, 32),
+                    false
+                ),
+                now,
+            ),
+            Some(Step::Finished)
+        );
+        let Some(Ok(table)) = c.outcome() else {
+            panic!()
+        };
+        assert_eq!(table.header, header);
+        assert_eq!(table.points, points);
     }
 }
