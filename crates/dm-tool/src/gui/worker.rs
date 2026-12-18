@@ -446,7 +446,7 @@ fn next_slot(previous: Instant, now: Instant, interval: Duration) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dm_motor::{Action, Feedback, Limits, Mode, RowResult, Setpoint};
+    use dm_motor::{Action, Feedback, Limits, Mode, Protocol, RowResult, Setpoint};
 
     fn wait<T>(worker: &Worker, mut pick: impl FnMut(ResultEvent) -> Option<T>) -> T {
         let end = Instant::now() + Duration::from_secs(10);
@@ -492,6 +492,13 @@ mod tests {
         assert_eq!(found.len(), expected);
         let motors: Vec<_> = found.iter().map(|c| c.motor).collect();
         let motor = motors[0];
+        worker.commands.send(Command::Detect(motor)).unwrap();
+        let detected = wait(worker, |e| match e {
+            ResultEvent::Detected(d) => Some(d),
+            _ => None,
+        });
+        assert_eq!(detected.motor, motor);
+        assert!(!matches!(detected.protocol, Protocol::Undetermined { .. }));
         let rows = read(worker, motor);
         let raw = |rid| match rows.iter().find(|r| r.rid == rid).unwrap().result {
             RowResult::Read(raw) => raw,
@@ -544,7 +551,11 @@ mod tests {
 
     #[test]
     fn drives_while_reading_registers() {
-        for (profile, motors) in [(Profile::Dm3520, 1), (Profile::Distinct, 2)] {
+        for (profile, motors) in [
+            (Profile::Dm3520, 1),
+            (Profile::Distinct, 2),
+            (Profile::V0, 1),
+        ] {
             session(&Worker::open(Link::Simulator(profile)), motors);
         }
     }
