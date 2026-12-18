@@ -116,12 +116,12 @@ impl<C: Channel> Controller<C> {
         })
     }
 
-    fn transaction<T>(
+    pub(crate) fn transaction<T>(
         &mut self,
         frame: Frame,
         deadline: Instant,
         mut trace: impl FnMut(Traffic),
-        decode: impl Fn(&Frame) -> Option<T>,
+        mut decode: impl FnMut(&Frame) -> Option<T>,
     ) -> Result<T, ReadError> {
         // Packets queued before this request cannot answer it.
         loop {
