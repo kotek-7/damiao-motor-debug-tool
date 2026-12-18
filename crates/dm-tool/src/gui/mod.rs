@@ -61,6 +61,7 @@ pub(super) fn launch(interface: Option<String>) -> Result<(), String> {
             app.zoom = saved.zoom;
             app.waveform.visible = saved.visible_samples;
             app.waveform.rpm = saved.rpm;
+            app.confirm_maintenance = saved.confirm_maintenance;
             cc.egui_ctx.set_zoom_factor(app.zoom);
             Ok(Box::new(app))
         }),
@@ -74,6 +75,7 @@ struct Preferences {
     zoom: f32,
     visible_samples: usize,
     rpm: bool,
+    confirm_maintenance: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -81,6 +83,7 @@ impl Default for Preferences {
             zoom: 1.,
             visible_samples: 100,
             rpm: false,
+            confirm_maintenance: true,
         }
     }
 }
@@ -99,6 +102,7 @@ impl Preferences {
                 default.visible_samples
             },
             rpm: self.rpm,
+            confirm_maintenance: self.confirm_maintenance,
         }
     }
 }
@@ -157,6 +161,7 @@ fn returned(devices: &[Device], name: &str, identity: Option<&str>) -> Option<u3
 }
 struct App {
     zoom: f32,
+    confirm_maintenance: bool,
     source: Source,
     profile: Profile,
     /// The link chooser is shown again while channels are connected.
@@ -198,6 +203,7 @@ impl App {
     fn new(source: Source) -> Self {
         Self {
             zoom: 1.,
+            confirm_maintenance: true,
             source,
             profile: Profile::Dm3520,
             adding: false,
@@ -833,12 +839,15 @@ impl App {
         self.reference.show(ui, driven, context);
     }
     fn maintenance_page(&mut self, ui: &mut egui::Ui, motor: Motor) {
+        let confirm = self.confirm_maintenance;
         let Some(c) = self.focused_mut() else {
             return;
         };
         let detection = c.protocols.get(&motor);
+        let streaming = c.streaming;
+        let busy = c.busy;
         let panel = c.maintenance.entry(motor).or_default();
-        match panel.show(ui, detection, !c.busy) {
+        match panel.show(ui, detection, !busy, streaming, confirm) {
             Some(maintenance::Output::Start(task)) => c.start_maintenance(motor, task),
             Some(maintenance::Output::Cancel) => c.cancel("Cancelling"),
             None => {}
@@ -954,6 +963,10 @@ impl App {
                 }
             }
         });
+        ui.checkbox(
+            &mut self.confirm_maintenance,
+            "Require confirmation code before motor-moving maintenance",
+        );
         ui.collapsing("About and licenses", |ui| {
             ui.label(format!(
                 "DAMIAO Motor Debug Tool {} · MIT",
@@ -1057,6 +1070,7 @@ impl eframe::App for App {
             zoom: self.zoom,
             visible_samples: self.waveform.visible,
             rpm: self.waveform.rpm,
+            confirm_maintenance: self.confirm_maintenance,
         };
         eframe::set_value(storage, eframe::APP_KEY, &preferences);
     }
@@ -1202,6 +1216,7 @@ fn invalid_preferences_fall_back_to_display_defaults() {
             zoom,
             visible_samples: 7,
             rpm: false,
+            confirm_maintenance: true,
         };
         assert_eq!(saved.validated(), Preferences::default());
     }
@@ -1209,6 +1224,7 @@ fn invalid_preferences_fall_back_to_display_defaults() {
         zoom: 2.,
         visible_samples: 4096,
         rpm: true,
+        confirm_maintenance: false,
     };
     assert_eq!(chosen.validated(), chosen);
     let mut app = App::new(Source::Simulation);

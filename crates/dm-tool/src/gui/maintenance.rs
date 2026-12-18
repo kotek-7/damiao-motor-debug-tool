@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 pub(super) enum Task {
     Identify(Pair),
     IdentifySpecial(Model),
+    IdentifyThenCalibrate(Pair),
     Calibrate(Pair, Axis),
     Calibrate6012(special::Axis),
     CalibrateH6215,
@@ -32,6 +33,7 @@ impl Task {
     pub fn status(&self) -> &'static str {
         match self {
             Self::Identify(_) | Self::IdentifySpecial(_) => "Identifying parameters",
+            Self::IdentifyThenCalibrate(_) => "Identifying then calibrating motor side",
             Self::Calibrate(..) | Self::Calibrate6012(_) | Self::CalibrateH6215 => {
                 "Calibrating the encoder"
             }
@@ -43,11 +45,16 @@ impl Task {
         match self {
             Self::Identify(_) => Kind::Identification,
             Self::IdentifySpecial(model) => Kind::SpecialIdentification(*model),
+            Self::IdentifyThenCalibrate(_) => Kind::Sequence,
             Self::Calibrate(_, axis) => Kind::Calibration(*axis),
             Self::Calibrate6012(axis) => Kind::Calibration6012(*axis),
             Self::CalibrateH6215 => Kind::CalibrationH6215,
             Self::Update(..) | Self::UpdateLegacy(_) => Kind::Firmware,
         }
+    }
+
+    fn requires_confirmation(&self) -> bool {
+        !matches!(self, Self::Update(..) | Self::UpdateLegacy(_))
     }
 }
 
@@ -63,11 +70,17 @@ pub(super) struct Progress {
     samples: Vec<Sample>,
     /// 6012 calibration angle reports since the previous report.
     special_samples: Vec<special::Angles>,
+    /// Identification result completed mid-sequence.
+    identified: Option<Identified>,
 }
 
 pub(super) enum Finished {
     Identified(Result<Identified, String>),
     IdentifiedSpecial(Model, Result<(), String>),
+    Sequence {
+        identified: Result<Identified, String>,
+        calibrated: Option<Result<Table, String>>,
+    },
     Calibrated(Axis, Result<Table, String>),
     Calibrated6012(special::Axis, Result<special::Table, String>),
     CalibratedH6215(Result<(), String>),
@@ -113,6 +126,19 @@ impl<F: FnMut(Progress)> Throttle<F> {
             fraction,
             samples,
             special_samples,
+            identified: None,
+        });
+    }
+
+    fn emit_identified(&mut self, identified: Identified) {
+        self.last = Some(Instant::now());
+        self.phase = "Starting motor-side calibration".into();
+        (self.send)(Progress {
+            phase: self.phase.clone(),
+            fraction: None,
+            samples: vec![],
+            special_samples: vec![],
+            identified: Some(identified),
         });
     }
 
@@ -159,7 +185,7 @@ pub(super) fn execute<C: Channel>(
     bus: &mut Controller<C>,
     cancelled: impl Fn() -> bool,
     report: impl FnMut(Progress),
-    trace: impl FnMut(Traffic),
+    mut trace: impl FnMut(Traffic),
 ) -> Finished {
     let mut throttle = Throttle::new(report);
     match task {
@@ -201,6 +227,53 @@ pub(super) fn execute<C: Channel>(
                 Err(e) => Err(e.to_string()),
             };
             Finished::IdentifiedSpecial(model, result)
+        }
+        Task::IdentifyThenCalibrate(pair) => {
+            let Some(mut id) = Identification::new(motor.esc, pair) else {
+                return Finished::Sequence {
+                    identified: Err(NO_V0_ID.into()),
+                    calibrated: None,
+                };
+            };
+            let run = bus.run(
+                &mut id,
+                &cancelled,
+                |p| {
+                    let phase = match p.stage() {
+                        identification::Stage::Starting => "1/2 · Starting identification",
+                        _ => "1/2 · Identifying",
+                    };
+                    throttle.offer(phase.into(), None);
+                },
+                &mut trace,
+            );
+            let identified = conclude(run, id.outcome().cloned(), procedure_stopped);
+            let Ok(values) = identified else {
+                return Finished::Sequence {
+                    identified,
+                    calibrated: None,
+                };
+            };
+            throttle.emit_identified(values.clone());
+            let Some(mut cal) = Calibration::new(motor.esc, pair, Axis::Motor) else {
+                return Finished::Sequence {
+                    identified: Ok(values),
+                    calibrated: Some(Err(NO_V0_ID.into())),
+                };
+            };
+            throttle.seen = 0;
+            let run = bus.run(
+                &mut cal,
+                &cancelled,
+                |p| throttle.calibration(p),
+                &mut trace,
+            );
+            throttle.offer(String::new(), None);
+            let calibrated = conclude(run, cal.outcome().cloned(), procedure_stopped);
+            Finished::Sequence {
+                identified: Ok(values),
+                calibrated: Some(calibrated),
+            }
         }
         Task::Calibrate(pair, axis) => {
             let Some(mut p) = Calibration::new(motor.esc, pair, axis) else {
@@ -329,10 +402,71 @@ fn legacy_updated(u: &legacy::Updated) -> String {
 enum Kind {
     Identification,
     SpecialIdentification(Model),
+    Sequence,
     Calibration(Axis),
     Calibration6012(special::Axis),
     CalibrationH6215,
     Firmware,
+}
+
+/// Four-digit confirmation code that gates motor-moving procedures.
+struct Confirmation {
+    code: String,
+    input: String,
+    state: u64,
+}
+
+impl Default for Confirmation {
+    fn default() -> Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0x5eed_cafe, |d| d.subsec_nanos() as u64 ^ d.as_secs());
+        let mut this = Self {
+            code: String::new(),
+            input: String::new(),
+            state: seed | 1,
+        };
+        this.rotate();
+        this
+    }
+}
+
+impl Confirmation {
+    fn rotate(&mut self) {
+        self.state = self
+            .state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let digits = 1000 + ((self.state >> 32) % 9000);
+        self.code = format!("{digits:04}");
+        self.input.clear();
+    }
+
+    fn matches(&self) -> bool {
+        self.input.trim() == self.code
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        appearance::group(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("{} Confirmation code", icon::WARNING));
+                ui.monospace(&self.code);
+                let label = ui.label("Enter code");
+                ui.add_enabled(
+                    enabled,
+                    egui::TextEdit::singleline(&mut self.input)
+                        .desired_width(80.)
+                        .char_limit(8),
+                )
+                .labelled_by(label.id);
+                if self.matches() {
+                    ui.label(format!("{} Confirmed", icon::CHECK_CIRCLE));
+                } else {
+                    ui.label("Required before starting motor-moving procedures");
+                }
+            });
+        });
+    }
 }
 
 struct Running {
@@ -377,6 +511,7 @@ pub(super) struct Panel {
     path: String,
     image: Option<Result<Image, String>>,
     model: Model,
+    confirmation: Confirmation,
     running: Option<Running>,
     samples: Vec<Sample>,
     special_samples: Vec<special::Angles>,
@@ -390,10 +525,18 @@ pub(super) struct Panel {
 
 impl Panel {
     pub fn started(&mut self, task_kind: &Task) {
+        if task_kind.requires_confirmation() {
+            self.confirmation.rotate();
+        }
         let kind = task_kind.kind();
         match kind {
             Kind::Identification => self.identified = None,
             Kind::SpecialIdentification(_) => self.special_identified = None,
+            Kind::Sequence => {
+                self.identified = None;
+                self.calibrated = None;
+                self.samples.clear();
+            }
             Kind::Calibration(_) => {
                 self.calibrated = None;
                 self.samples.clear();
@@ -416,6 +559,9 @@ impl Panel {
     pub fn progress(&mut self, p: Progress) {
         self.samples.extend(p.samples);
         self.special_samples.extend(p.special_samples);
+        if let Some(identified) = p.identified {
+            self.identified = Some(Ok(identified));
+        }
         if let Some(r) = &mut self.running
             && !p.phase.is_empty()
         {
@@ -432,6 +578,14 @@ impl Panel {
             Finished::IdentifiedSpecial(_, r) => {
                 ("Legacy identification request", r.as_ref().err())
             }
+            Finished::Sequence {
+                identified: Err(e), ..
+            } => ("Identification", Some(e)),
+            Finished::Sequence {
+                calibrated: Some(Err(e)),
+                ..
+            } => ("Calibration", Some(e)),
+            Finished::Sequence { .. } => ("Identification and calibration", None),
             Finished::Calibrated(_, r) => ("Calibration", r.as_ref().err()),
             Finished::Calibrated6012(_, r) => ("6012 calibration", r.as_ref().err()),
             Finished::CalibratedH6215(r) => ("H6215 calibration request", r.as_ref().err()),
@@ -444,6 +598,15 @@ impl Panel {
         match finished {
             Finished::Identified(r) => self.identified = Some(r),
             Finished::IdentifiedSpecial(model, r) => self.special_identified = Some((model, r)),
+            Finished::Sequence {
+                identified,
+                calibrated,
+            } => {
+                self.identified = Some(identified);
+                if let Some(cal) = calibrated {
+                    self.calibrated = Some((Axis::Motor, cal));
+                }
+            }
             Finished::Calibrated(axis, r) => self.calibrated = Some((axis, r)),
             Finished::Calibrated6012(axis, r) => self.special_calibrated = Some((axis, r)),
             Finished::CalibratedH6215(r) => self.special_h6215 = Some(r),
@@ -463,6 +626,13 @@ impl Panel {
             Kind::SpecialIdentification(model) => {
                 self.special_identified = Some((model, Err(text)))
             }
+            Kind::Sequence => {
+                if self.identified.is_none() {
+                    self.identified = Some(Err(text));
+                } else {
+                    self.calibrated = Some((Axis::Motor, Err(text)));
+                }
+            }
             Kind::Calibration(axis) => self.calibrated = Some((axis, Err(text))),
             Kind::Calibration6012(axis) => self.special_calibrated = Some((axis, Err(text))),
             Kind::CalibrationH6215 => self.special_h6215 = Some(Err(text)),
@@ -475,6 +645,8 @@ impl Panel {
         ui: &mut egui::Ui,
         detection: Option<&Detection>,
         idle: bool,
+        streaming: bool,
+        require_confirmation: bool,
     ) -> Option<Output> {
         let offer = offer(detection);
         if offer == Offer::None && self.running.is_none() {
@@ -486,28 +658,58 @@ impl Panel {
             ui.label(reason);
             return None;
         }
-        let idle = idle && self.running.is_none();
+        if streaming {
+            ui.colored_label(
+                appearance::WARNING,
+                format!(
+                    "{} Periodic transmission is active; stop it before running maintenance.",
+                    icon::WARNING
+                ),
+            );
+            ui.add_space(4.);
+        }
+        let idle = idle && !streaming && self.running.is_none();
         if ui.available_width() < 900. {
-            let output = self.procedures(ui, offer, idle);
+            let output = self.procedures(ui, offer, idle, require_confirmation);
             ui.add_space(8.);
             return self.firmware(ui, offer, idle).or(output);
         }
         let mut output = None;
         ui.columns_const(|[left, right]| {
-            output = self.procedures(left, offer, idle);
+            output = self.procedures(left, offer, idle, require_confirmation);
             output = self.firmware(right, offer, idle).or(output.take());
         });
         output
     }
 
-    fn procedures(&mut self, ui: &mut egui::Ui, offer: Offer, idle: bool) -> Option<Output> {
+    fn procedures(
+        &mut self,
+        ui: &mut egui::Ui,
+        offer: Offer,
+        idle: bool,
+        require_confirmation: bool,
+    ) -> Option<Output> {
+        let confirmed = !require_confirmation || self.confirmation.matches();
         match offer {
             Offer::V0(pair) => {
-                let output = self.identification(ui, pair, idle);
+                if require_confirmation {
+                    self.confirmation.show(ui, idle);
+                    ui.add_space(8.);
+                }
+                let ready = idle && confirmed;
+                let output = self.identification(ui, pair, ready);
                 ui.add_space(8.);
-                self.calibration(ui, pair, idle).or(output)
+                self.calibration(ui, pair, ready).or(output)
             }
-            Offer::Legacy => self.legacy_procedures(ui, idle),
+            Offer::Legacy => {
+                if require_confirmation
+                    && (self.model.identification().is_some() || self.model.calibration().is_some())
+                {
+                    self.confirmation.show(ui, idle);
+                    ui.add_space(8.);
+                }
+                self.legacy_procedures(ui, idle, idle && confirmed)
+            }
             _ => {
                 ui.label("Identification and calibration need the application; this motor answers only from its bootloader.");
                 None
@@ -515,7 +717,12 @@ impl Panel {
         }
     }
 
-    fn legacy_procedures(&mut self, ui: &mut egui::Ui, idle: bool) -> Option<Output> {
+    fn legacy_procedures(
+        &mut self,
+        ui: &mut egui::Ui,
+        select_idle: bool,
+        action_idle: bool,
+    ) -> Option<Output> {
         let mut output = None;
         appearance::group(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -523,7 +730,7 @@ impl Panel {
                 for model in Model::ALL {
                     if ui
                         .add_enabled(
-                            idle,
+                            select_idle,
                             egui::Button::selectable(self.model == model, model.name()),
                         )
                         .clicked()
@@ -541,11 +748,11 @@ impl Panel {
         });
         if self.model.identification().is_some() {
             ui.add_space(8.);
-            output = self.legacy_identification(ui, idle).or(output);
+            output = self.legacy_identification(ui, action_idle).or(output);
         }
         if let Some(kind) = self.model.calibration() {
             ui.add_space(8.);
-            output = self.legacy_calibration(ui, kind, idle).or(output);
+            output = self.legacy_calibration(ui, kind, action_idle).or(output);
         }
         output
     }
@@ -762,6 +969,11 @@ impl Panel {
         appearance::group(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(format!("{} Encoder calibration", icon::COMPASS));
+                if appearance::button(ui, idle, icon::PLAY, "Identify then calibrate motor side")
+                    .clicked()
+                {
+                    output = Some(Output::Start(Task::IdentifyThenCalibrate(pair)));
+                }
                 for (axis, label) in [
                     (Axis::Motor, "Calibrate motor side"),
                     (Axis::Output, "Calibrate output shaft"),
@@ -772,7 +984,7 @@ impl Panel {
                 }
                 ui.label(format!("{} Motor turns · no load", icon::WARNING));
             });
-            if let Some(r) = self.running(|k| matches!(k, Kind::Calibration(_))) {
+            if let Some(r) = self.running(|k| matches!(k, Kind::Calibration(_) | Kind::Sequence)) {
                 output = Self::activity(ui, r).or(output.take());
             }
             if let Some((axis, result)) = &self.calibrated {
@@ -1122,5 +1334,56 @@ mod tests {
             app.only().maintenance[&motor].special_h6215,
             Some(Ok(()))
         ));
+    }
+
+    #[test]
+    fn confirmation_code_requires_exact_match_and_rotates_after_start() {
+        let mut panel = Panel::default();
+        let first = panel.confirmation.code.clone();
+        assert_eq!(first.len(), 4);
+        assert!(first.chars().all(|c| c.is_ascii_digit()));
+        assert!(!panel.confirmation.matches());
+        panel.confirmation.input = format!(" {first} ");
+        assert!(panel.confirmation.matches());
+        panel.started(&Task::Identify(Pair(1, 0)));
+        assert!(panel.confirmation.input.is_empty());
+        assert!(!panel.confirmation.matches());
+        // Starting firmware update does not consume the motor-motion code.
+        let second = panel.confirmation.code.clone();
+        panel.confirmation.input = second.clone();
+        panel.started(&Task::UpdateLegacy(Image::new(vec![1; 16]).unwrap()));
+        assert_eq!(panel.confirmation.code, second);
+        assert!(panel.confirmation.matches());
+    }
+
+    #[test]
+    fn identify_then_calibrate_runs_both_steps_in_sequence() {
+        let (mut app, motor) = connect(Profile::V0);
+        app.only_mut()
+            .start_maintenance(motor, Task::IdentifyThenCalibrate(Pair(1, 0)));
+        wait(&mut app, |app| !app.only().busy);
+        let panel = &app.only().maintenance[&motor];
+        assert!(
+            matches!(panel.identified, Some(Ok(_))),
+            "{}",
+            app.only().status
+        );
+        assert!(
+            matches!(panel.calibrated, Some((Axis::Motor, Ok(_)))),
+            "{}",
+            app.only().status
+        );
+    }
+
+    #[test]
+    fn identify_then_calibrate_stops_when_identification_fails() {
+        let (mut app, motor) = connect(Profile::Dm3520);
+        // Legacy motor will not answer V0 identification; calibration must not run.
+        app.only_mut()
+            .start_maintenance(motor, Task::IdentifyThenCalibrate(Pair(1, 0)));
+        wait(&mut app, |app| !app.only().busy);
+        let panel = &app.only().maintenance[&motor];
+        assert!(matches!(panel.identified, Some(Err(_))));
+        assert!(panel.calibrated.is_none());
     }
 }
