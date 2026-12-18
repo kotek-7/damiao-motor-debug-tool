@@ -14,11 +14,11 @@
 | 運転と波形 | **Drive and waveforms** で指令値を決め、**Start periodic transmission → Enable**。**Disable** で力が抜けます。 |
 | 波形の保存 | **Waveform file** にCSVのパスを入れて **Save samples**。**Open waveform file** で開き直します。 |
 | フレームの形式 | **Reference** でモードごとの指令と応答の配置、状態の意味、レジスタの範囲を確認します。 |
-| 設定 | **Registers** で新しい値を入れて **Write and verify**。電源を切っても残すには、無効にして **Save to motor** を押します。 |
+| 設定 | **Registers** で新しい値を入れて **Write and verify**。V0のモーターではキー指定の読み書き・保存・初期化もできます。電源を切っても残すには、無効にして **Save to motor** を押します。 |
 | 生の通信 | **CAN traffic** で送受信をリンクごとに確認します。全リンクを切断する前の通信は **Traffic session** で選べます。画面の下に件数と毎秒の送受信数が出ます。 |
 | ビットタイミング | **Device manager** の **Bit timing** で、速度とサンプル点、またはprescalerと各セグメントを入れます。 |
 | 任意の送信 | **Raw CAN queue** にフレームを並べ、間隔と回数を決めて **Send queue**。 |
-| 保守 | **Maintenance** で同定（**Identify**）、エンコーダ校正、ファームウェアの書換（**Write firmware**）をします。選んだモーターの通信方式で使える操作だけが出ます。同定と校正ではモーターが回ります。 |
+| 保守 | **Maintenance** で同定（**Identify**）、エンコーダ校正・変調・出力軸検査、周波数掃引、品質解析、ファームウェアの書換（**Write firmware**）をします。従来方式では機種を選んで実行し、モーターが回る操作には確認コードが必要です。 |
 | CANopen | **CANopen** で **Node ID** を選び、**Load EDS** で辞書を開きます。**SDO**・**Network**・**PDO mapping** で読み書き、NMT、PDOの割当をします。 |
 
 [仮想CANで試す](docs/vcan.md)
