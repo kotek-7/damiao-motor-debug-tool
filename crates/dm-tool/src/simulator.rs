@@ -5,7 +5,7 @@ use dm_motor::maintenance::{
     identification::Identified,
     modulation,
     parameter::{self as v0param, Ack, Entry, Field, Value},
-    special,
+    special, sweep,
 };
 use dm_motor::v0::{self, DeviceInfo, FLAG_BOOT, Message, Pair, Reassembler};
 use dm_motor::{Mode, Register};
@@ -36,6 +36,45 @@ const IDENTIFIED: Identified = Identified {
 
 fn calibration_error(angle: f32) -> f32 {
     0.004 * (7. * angle).sin() + 0.001 * angle.cos()
+}
+
+/// Second-order frequency response with flagged high-frequency points so both
+/// the Bode curve and rejected-point markers can be exercised.
+fn simulated_sweep_point(cfg: sweep::Config, index: u32) -> sweep::Point {
+    let frac = if cfg.count <= 1 {
+        0.
+    } else {
+        index as f32 / (cfg.count - 1) as f32
+    };
+    let ratio = (cfg.end_hz / cfg.start_hz).max(1.);
+    let freq = cfg.start_hz * ratio.powf(frac);
+    let wn = match cfg.target {
+        sweep::Loop::Current => 180.,
+        sweep::Loop::Velocity => 60.,
+        sweep::Loop::Position => 25.,
+    };
+    let zeta = 0.55f32;
+    let r = freq / wn;
+    let re = 1. - r * r;
+    let im = 2. * zeta * r;
+    let mag = 1. / (re * re + im * im).sqrt();
+    let magnitude_db = 20. * mag.log10();
+    let phase_deg = -im.atan2(re).to_degrees();
+    let status = if cfg.count >= 8 && index == cfg.count - 2 {
+        sweep::PointStatus::SolveFailed
+    } else if cfg.count >= 4 && index == cfg.count - 1 {
+        sweep::PointStatus::CurrentLimit
+    } else {
+        sweep::PointStatus::Valid(1)
+    };
+    sweep::Point {
+        requested: index,
+        reported_index: index,
+        frequency_hz: freq,
+        magnitude_db,
+        phase_deg,
+        status,
+    }
 }
 
 /// The rotor turns twice per second while calibrating.
@@ -169,6 +208,7 @@ struct Axis {
     identifying: Option<Instant>,
     calibrating: Option<(calibration::Axis, Instant)>,
     modulating: Option<(calibration::Axis, Instant)>,
+    sweeping: Option<(sweep::Config, Instant)>,
     upgrade: Option<Upgrade>,
     /// Block bytes of a legacy update in progress.
     legacy_upgrade: Option<Vec<u8>>,
@@ -209,6 +249,7 @@ impl Axis {
             identifying: None,
             calibrating: None,
             modulating: None,
+            sweeping: None,
             upgrade: None,
             legacy_upgrade: None,
             parser: Reassembler::default(),
@@ -485,6 +526,36 @@ impl Axis {
                 };
                 let detail = i32::from(axis == cal::Axis::Output);
                 Some(modulation::reply_payload(status, detail).to_vec())
+            }
+            sweep::START => {
+                let Some(cfg) = sweep::Config::decode(p) else {
+                    return Some(0u32.to_le_bytes().to_vec());
+                };
+                if cfg.validate().is_err() {
+                    return Some(0u32.to_le_bytes().to_vec());
+                }
+                self.sweeping = Some((cfg, now));
+                let period = (cfg.count * (cfg.transient_periods + cfg.measure_periods)).max(1);
+                Some(period.to_le_bytes().to_vec())
+            }
+            sweep::STATE => {
+                let Some((_, since)) = self.sweeping else {
+                    return Some([5, 0, 0, 0, 0].to_vec());
+                };
+                let status = if now - since < Duration::from_millis(500) {
+                    Status::RUNNING
+                } else {
+                    Status(4)
+                };
+                Some([status.0, 0, 0, 0, 0].to_vec())
+            }
+            sweep::POINT => {
+                let (cfg, _) = self.sweeping?;
+                let index = u32::from_le_bytes(p.get(..4)?.try_into().ok()?);
+                if index >= cfg.count {
+                    return None;
+                }
+                Some(simulated_sweep_point(cfg, index).encode().to_vec())
             }
             _ => None,
         }
@@ -1145,5 +1216,29 @@ mod tests {
                 }))
             );
         }
+    }
+
+    #[test]
+    fn runs_frequency_sweep_and_returns_valid_and_flagged_points() {
+        let (mut bus, motor) = v0_motor();
+        let cfg = sweep::Config {
+            target: sweep::Loop::Current,
+            start_hz: 10.,
+            end_hz: 600.,
+            count: 10,
+            ..Default::default()
+        };
+        let mut s = sweep::Sweep::new(motor.esc, Pair(1, 0), cfg)
+            .unwrap()
+            .unwrap();
+        run(&mut bus, &mut s);
+        let Some(Ok(swept)) = s.outcome() else {
+            panic!("{:?}", s.outcome());
+        };
+        assert_eq!(swept.points.len(), 10);
+        assert_eq!(swept.valid_count(), 8);
+        assert_eq!(swept.points[8].status, sweep::PointStatus::SolveFailed);
+        assert_eq!(swept.points[9].status, sweep::PointStatus::CurrentLimit);
+        assert!(swept.bandwidth_3db_hz().is_some());
     }
 }

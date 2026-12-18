@@ -12,6 +12,7 @@ mod queue;
 mod rate;
 mod reference;
 mod registers;
+mod sweep;
 mod waveform;
 mod worker;
 

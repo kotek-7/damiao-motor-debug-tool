@@ -2,15 +2,18 @@
 //! selected motor. Each runs on the channel worker, one at a time.
 use super::appearance::{self, icon};
 use super::protocol::legacy_version;
+use super::sweep::{SweepForm, show_quality};
 use can::Channel;
 use dm_motor::maintenance::{
     RunError,
+    analysis::{self, Quality},
     calibration::{self, Axis, Calibration, Header, Sample, Table},
     identification::{self, Identification, Identified},
     image::{Image, Magic},
     legacy::{self, LegacyUpdate},
     modulation::{self, Modulated, Modulation},
     special::{self, Calibration6012, Model},
+    sweep::{self, Sweep, Swept},
     update::{self, Update},
 };
 use dm_motor::v0::{Pair, version_text};
@@ -26,6 +29,7 @@ pub(super) enum Task {
     Calibrate(Pair, Axis),
     InspectTable(Pair, Axis),
     Modulate(Pair, Axis),
+    Sweep(Pair, sweep::Config),
     Calibrate6012(special::Axis),
     CalibrateH6215,
     Update(Side, Image),
@@ -43,6 +47,7 @@ impl Task {
             Self::InspectTable(_, Axis::Output) => "Inspecting the output shaft",
             Self::InspectTable(_, Axis::Motor) => "Reading the motor-side calibration table",
             Self::Modulate(..) => "Modulating the encoder",
+            Self::Sweep(..) => "Running frequency sweep",
             Self::Update(..) | Self::UpdateLegacy(_) => "Updating the firmware",
         }
     }
@@ -54,6 +59,7 @@ impl Task {
             Self::IdentifyThenCalibrate(_) => Kind::Sequence,
             Self::Calibrate(_, axis) | Self::InspectTable(_, axis) => Kind::Calibration(*axis),
             Self::Modulate(_, axis) => Kind::Modulation(*axis),
+            Self::Sweep(..) => Kind::Sweep,
             Self::Calibrate6012(axis) => Kind::Calibration6012(*axis),
             Self::CalibrateH6215 => Kind::CalibrationH6215,
             Self::Update(..) | Self::UpdateLegacy(_) => Kind::Firmware,
@@ -93,6 +99,7 @@ pub(super) enum Finished {
     },
     Calibrated(Axis, Result<Table, String>),
     Modulated(Axis, Result<Modulated, String>),
+    Swept(Result<Swept, String>),
     Calibrated6012(special::Axis, Result<special::Table, String>),
     CalibratedH6215(Result<(), String>),
     /// The version read back, or why the update did not complete.
@@ -320,6 +327,31 @@ pub(super) fn execute<C: Channel>(
             );
             Finished::Modulated(axis, conclude(run, p.outcome().cloned(), procedure_stopped))
         }
+        Task::Sweep(pair, config) => {
+            let mut p = match Sweep::new(motor.esc, pair, config) {
+                Ok(Some(p)) => p,
+                Ok(None) => return Finished::Swept(Err(NO_V0_ID.into())),
+                Err(e) => return Finished::Swept(Err(e.into())),
+            };
+            let run = bus.run(
+                &mut p,
+                cancelled,
+                |p| {
+                    let (phase, fraction) = match p.stage() {
+                        sweep::Stage::Starting => ("Starting frequency sweep".into(), None),
+                        sweep::Stage::Running { .. } => ("Sweeping".into(), None),
+                        sweep::Stage::Collecting { .. } | sweep::Stage::Finished => {
+                            let (read, total) = p.collected();
+                            let frac = (total > 0).then(|| read as f32 / total as f32);
+                            (format!("Reading sweep points ({read}/{total})"), frac)
+                        }
+                    };
+                    throttle.offer(phase, fraction);
+                },
+                trace,
+            );
+            Finished::Swept(conclude(run, p.outcome().cloned(), procedure_stopped))
+        }
         Task::Calibrate6012(axis) => {
             let mut p = Calibration6012::new(motor.esc, axis);
             let run = bus.run(&mut p, cancelled, |p| throttle.calibration_6012(p), trace);
@@ -442,6 +474,7 @@ enum Kind {
     Sequence,
     Calibration(Axis),
     Modulation(Axis),
+    Sweep,
     Calibration6012(special::Axis),
     CalibrationH6215,
     Firmware,
@@ -556,8 +589,12 @@ pub(super) struct Panel {
     identified: Option<Result<Identified, String>>,
     special_identified: Option<(Model, Result<(), String>)>,
     calibrated: Option<(Axis, Result<Table, String>)>,
+    calibrated_quality: Option<Quality>,
     modulated: Option<(Axis, Result<Modulated, String>)>,
+    sweep_form: SweepForm,
+    swept: Option<Result<Swept, String>>,
     special_calibrated: Option<(special::Axis, Result<special::Table, String>)>,
+    special_quality: Option<Quality>,
     special_h6215: Option<Result<(), String>>,
     firmware: Option<Result<String, String>>,
 }
@@ -574,15 +611,19 @@ impl Panel {
             Kind::Sequence => {
                 self.identified = None;
                 self.calibrated = None;
+                self.calibrated_quality = None;
                 self.samples.clear();
             }
             Kind::Calibration(_) => {
                 self.calibrated = None;
+                self.calibrated_quality = None;
                 self.samples.clear();
             }
             Kind::Modulation(_) => self.modulated = None,
+            Kind::Sweep => self.swept = None,
             Kind::Calibration6012(_) => {
                 self.special_calibrated = None;
+                self.special_quality = None;
                 self.special_samples.clear();
             }
             Kind::CalibrationH6215 => self.special_h6215 = None,
@@ -628,6 +669,7 @@ impl Panel {
             Finished::Sequence { .. } => ("Identification and calibration", None),
             Finished::Calibrated(_, r) => ("Calibration", r.as_ref().err()),
             Finished::Modulated(_, r) => ("Encoder modulation", r.as_ref().err()),
+            Finished::Swept(r) => ("Frequency sweep", r.as_ref().err()),
             Finished::Calibrated6012(_, r) => ("6012 calibration", r.as_ref().err()),
             Finished::CalibratedH6215(r) => ("H6215 calibration request", r.as_ref().err()),
             Finished::Firmware(r) => ("Firmware update", r.as_ref().err()),
@@ -645,12 +687,29 @@ impl Panel {
             } => {
                 self.identified = Some(identified);
                 if let Some(cal) = calibrated {
+                    self.calibrated_quality = cal
+                        .as_ref()
+                        .ok()
+                        .and_then(|t| analysis::analyze_slice(&t.points));
                     self.calibrated = Some((Axis::Motor, cal));
                 }
             }
-            Finished::Calibrated(axis, r) => self.calibrated = Some((axis, r)),
+            Finished::Calibrated(axis, r) => {
+                self.calibrated_quality = r
+                    .as_ref()
+                    .ok()
+                    .and_then(|t| analysis::analyze_slice(&t.points));
+                self.calibrated = Some((axis, r));
+            }
             Finished::Modulated(axis, r) => self.modulated = Some((axis, r)),
-            Finished::Calibrated6012(axis, r) => self.special_calibrated = Some((axis, r)),
+            Finished::Swept(r) => self.swept = Some(r),
+            Finished::Calibrated6012(axis, r) => {
+                self.special_quality = r
+                    .as_ref()
+                    .ok()
+                    .and_then(|t| analysis::analyze_sparse(&t.points));
+                self.special_calibrated = Some((axis, r));
+            }
             Finished::CalibratedH6215(r) => self.special_h6215 = Some(r),
             Finished::Firmware(r) => self.firmware = Some(r),
         }
@@ -677,6 +736,7 @@ impl Panel {
             }
             Kind::Calibration(axis) => self.calibrated = Some((axis, Err(text))),
             Kind::Modulation(axis) => self.modulated = Some((axis, Err(text))),
+            Kind::Sweep => self.swept = Some(Err(text)),
             Kind::Calibration6012(axis) => self.special_calibrated = Some((axis, Err(text))),
             Kind::CalibrationH6215 => self.special_h6215 = Some(Err(text)),
             Kind::Firmware => self.firmware = Some(Err(text)),
@@ -712,14 +772,25 @@ impl Panel {
             ui.add_space(4.);
         }
         let idle = idle && !streaming && self.running.is_none();
+        let confirmed = !require_confirmation || self.confirmation.matches();
         if ui.available_width() < 900. {
-            let output = self.procedures(ui, offer, idle, require_confirmation);
+            let mut output = self.procedures(ui, offer, idle, require_confirmation);
+            if let Offer::V0(pair) = offer {
+                ui.add_space(8.);
+                output = self.frequency_sweep(ui, pair, idle && confirmed).or(output);
+            }
             ui.add_space(8.);
             return self.firmware(ui, offer, idle).or(output);
         }
         let mut output = None;
         ui.columns_const(|[left, right]| {
             output = self.procedures(left, offer, idle, require_confirmation);
+            if let Offer::V0(pair) = offer {
+                output = self
+                    .frequency_sweep(right, pair, idle && confirmed)
+                    .or(output.take());
+                right.add_space(8.);
+            }
             output = self.firmware(right, offer, idle).or(output.take());
         });
         output
@@ -871,6 +942,10 @@ impl Panel {
                     }
                 }
                 self.special_calibration_plot(ui);
+                if let Some(quality) = &self.special_quality {
+                    ui.add_space(6.);
+                    show_quality(ui, "6012", "rad", quality);
+                }
             }
             special::LegacyCalibration::Request => {
                 ui.horizontal_wrapped(|ui| {
@@ -1070,6 +1145,32 @@ impl Panel {
                 }
             }
             self.calibration_plot(ui);
+            if let Some(quality) = &self.calibrated_quality {
+                ui.add_space(6.);
+                show_quality(ui, "v0", "", quality);
+            }
+        });
+        output
+    }
+
+    fn frequency_sweep(&mut self, ui: &mut egui::Ui, pair: Pair, ready: bool) -> Option<Output> {
+        let mut output = None;
+        appearance::group(ui, |ui| {
+            ui.strong(format!(
+                "{} Frequency sweep (01/05 · 01/06 · 01/07)",
+                icon::CHART_LINE
+            ));
+            if let Some(config) = self.sweep_form.show_controls(ui, ready) {
+                output = Some(Output::Start(Task::Sweep(pair, config)));
+            }
+            if let Some(r) = self.running(|k| k == Kind::Sweep) {
+                output = Self::activity(ui, r).or(output.take());
+            }
+            match &self.swept {
+                Some(Ok(swept)) => self.sweep_form.show_result(ui, swept),
+                Some(Err(e)) => appearance::status(ui, &format!("Failed: {e}")),
+                None => {}
+            }
         });
         output
     }
@@ -1523,5 +1624,35 @@ mod tests {
             panic!("{}", app.only().status);
         };
         assert_eq!(m.detail, 1);
+    }
+
+    #[test]
+    fn frequency_sweep_and_quality_analysis_run_on_the_worker() {
+        let (mut app, motor) = connect(Profile::V0);
+        // Inspecting the output shaft table computes quality and harmonic analysis.
+        app.only_mut()
+            .start_maintenance(motor, Task::InspectTable(Pair(1, 0), Axis::Output));
+        wait(&mut app, |app| !app.only().busy);
+        let quality = app.only().maintenance[&motor]
+            .calibrated_quality
+            .as_ref()
+            .expect("quality analysis populated");
+        assert_eq!(quality.dominant.unwrap().order, 2);
+
+        let cfg = sweep::Config {
+            target: sweep::Loop::Current,
+            start_hz: 10.,
+            end_hz: 600.,
+            count: 10,
+            ..Default::default()
+        };
+        app.only_mut()
+            .start_maintenance(motor, Task::Sweep(Pair(1, 0), cfg));
+        wait(&mut app, |app| !app.only().busy);
+        let Some(Ok(swept)) = &app.only().maintenance[&motor].swept else {
+            panic!("{}", app.only().status);
+        };
+        assert_eq!(swept.points.len(), 10);
+        assert_eq!(swept.valid_count(), 8);
     }
 }

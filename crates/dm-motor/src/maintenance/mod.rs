@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod analysis;
 pub mod calibration;
 pub mod identification;
 pub mod image;
@@ -16,6 +17,7 @@ pub mod legacy;
 pub mod modulation;
 pub mod parameter;
 pub mod special;
+pub mod sweep;
 pub mod update;
 
 /// What a procedure asks of its driver next.
