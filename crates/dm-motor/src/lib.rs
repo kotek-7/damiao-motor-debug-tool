@@ -45,6 +45,8 @@ mod control;
 pub use control::{Action, Limits, Mode, Setpoint};
 mod controller;
 pub use controller::{Controller, ReadError, Traffic};
+mod detect;
+pub use detect::{Detection, Protocol, Side};
 mod discovery;
 pub use discovery::{Candidate, Discovery};
 mod feedback;
