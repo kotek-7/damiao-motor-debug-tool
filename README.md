@@ -10,7 +10,7 @@ DAMIAOモーターの設定、運転、CANの解析を1つの画面で
 
 [インストール](#インストール) · [使い方](#使い方) · [ログを復号する](#ログを復号する) · [資料](#資料)
 
-<img src="docs/images/gui-waveforms.png" width="820" alt="MOSと巻線の温度波形。選択した点の時刻、温度、受信データが下に並ぶ">
+<img src="docs/images/gui-waveforms.png" width="820" alt="位置速度モードで目標位置を切り替えたときの位置、速度、トルクの波形。左に指令値の入力欄が並ぶ">
 
 </div>
 
