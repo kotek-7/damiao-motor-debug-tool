@@ -20,10 +20,18 @@ pub(super) enum Polled {
     Closed(String),
 }
 
+/// A link that ended with an error and is reopened when it returns.
+pub(super) struct Waiting {
+    /// Whether the link was present and running at the last check.
+    pub present: bool,
+}
+
 pub(super) struct Channel {
     pub id: u32,
     pub name: String,
     link: Link,
+    /// The USB device behind the link when it was opened.
+    pub identity: Option<String>,
     pub worker: Option<Worker>,
     pub status: String,
     pub connected: bool,
@@ -51,6 +59,7 @@ pub(super) struct Channel {
     dropped_before: usize,
     /// Counts of earlier workers of this channel.
     counted_before: Option<[u64; 3]>,
+    pub waiting: Option<Waiting>,
 }
 
 impl Channel {
@@ -59,6 +68,7 @@ impl Channel {
             id,
             name,
             link,
+            identity: None,
             worker: None,
             status: String::new(),
             connected: false,
@@ -81,6 +91,7 @@ impl Channel {
             bitrates: (None, None),
             dropped_before: 0,
             counted_before: None,
+            waiting: None,
         };
         channel.start(epoch);
         channel
@@ -89,6 +100,17 @@ impl Channel {
     fn start(&mut self, epoch: Instant) {
         self.worker = Some(Worker::open_at(self.link.clone(), epoch));
         self.status = "Connecting".into();
+    }
+
+    /// Open the returned link again. Nothing sent before is resumed.
+    pub fn reopen(&mut self, index: u32, epoch: Instant) {
+        if let Link::Interface { index: old, .. } = &mut self.link {
+            *old = Some(index);
+        }
+        self.waiting = None;
+        self.canopen = std::mem::take(&mut self.canopen).reconnected();
+        self.start(epoch);
+        self.status = "Reconnecting".into();
     }
 
     pub fn is_interface(&self) -> bool {

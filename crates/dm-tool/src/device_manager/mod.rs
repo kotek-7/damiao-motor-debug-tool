@@ -3,7 +3,7 @@
 mod linux;
 pub use linux::run;
 #[cfg(feature = "gui")]
-pub use linux::{attached_slcan, driver, fd_supported, request, serial_ports};
+pub use linux::{attached_slcan, driver, fd_supported, request, serial_ports, usb_identity};
 
 use clap::Subcommand;
 

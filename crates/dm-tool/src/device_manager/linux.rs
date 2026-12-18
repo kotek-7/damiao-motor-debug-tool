@@ -183,6 +183,29 @@ pub fn driver(name: &str) -> Option<String> {
     Some(link.file_name()?.to_str()?.to_owned())
 }
 
+/// The USB device that provides the link: vendor, product and serial
+/// number, or the port path when the device has no serial number.
+#[cfg(feature = "gui")]
+pub fn usb_identity(name: &str) -> Option<String> {
+    let mut dir = fs::canonicalize(format!("/sys/class/net/{name}/device")).ok()?;
+    let read = |dir: &Path, file: &str| {
+        let text = fs::read_to_string(dir.join(file)).ok()?;
+        Some(text.trim().to_owned())
+    };
+    loop {
+        if let (Some(vendor), Some(product)) = (read(&dir, "idVendor"), read(&dir, "idProduct")) {
+            let place = match read(&dir, "serial") {
+                Some(serial) => format!("serial {serial}"),
+                None => format!("port {}", dir.file_name()?.to_string_lossy()),
+            };
+            return Some(format!("USB {vendor}:{product} {place}"));
+        }
+        if !dir.pop() || dir == Path::new("/sys/devices") {
+            return None;
+        }
+    }
+}
+
 /// None if the driver does not report its supported modes.
 #[cfg(feature = "gui")]
 pub fn fd_supported(name: &str) -> Option<bool> {

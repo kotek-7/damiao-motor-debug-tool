@@ -15,7 +15,7 @@ mod waveform;
 mod worker;
 
 use appearance::icon;
-use channel::{Channel, Polled};
+use channel::{Channel, Polled, Waiting};
 use dm_motor::{Action, Mode, Motor};
 use eframe::egui::{self, ScrollArea};
 use std::time::{Duration, Instant};
@@ -136,6 +136,18 @@ struct Device {
     data_bitrate: Option<u32>,
     fd_supported: Option<bool>,
     attached_slcan: bool,
+    /// The USB device that provides the link.
+    identity: Option<String>,
+}
+/// The index of the running link with this name, provided by the same
+/// USB device when that was known.
+fn returned(devices: &[Device], name: &str, identity: Option<&str>) -> Option<u32> {
+    devices
+        .iter()
+        .find(|d| {
+            d.name == name && d.up && identity.is_none_or(|i| d.identity.as_deref() == Some(i))
+        })
+        .map(|d| d.index)
 }
 struct App {
     zoom: f32,
@@ -169,6 +181,8 @@ struct App {
     dropped: usize,
     archives: Vec<(String, analyzer::Analyzer, usize)>,
     archive_view: Option<usize>,
+    /// When to look for lost links again.
+    next_check: Instant,
 }
 
 impl App {
@@ -197,6 +211,7 @@ impl App {
             dropped: 0,
             archives: Vec::new(),
             archive_view: None,
+            next_check: Instant::now(),
         }
     }
     fn focused(&self) -> Option<&Channel> {
@@ -242,6 +257,7 @@ impl App {
                             data_bitrate: rate(i.data_bitrate),
                             fd_supported: device_manager::fd_supported(&i.name),
                             attached_slcan: device_manager::attached_slcan(&i.name),
+                            identity: device_manager::usb_identity(&i.name),
                             name: i.name,
                             index: i.index,
                             up: i.up,
@@ -307,6 +323,7 @@ impl App {
             && let Some(device) = self.devices.iter().find(|d| d.name == channel.name)
         {
             channel.bitrates = (device.bitrate, device.data_bitrate);
+            channel.identity = device.identity.clone();
         }
         self.channels.push(channel);
         self.focus = Some(id);
@@ -352,6 +369,44 @@ impl App {
             self.focus = self.channels.first().map(|c| c.id);
         }
     }
+    /// The link of a channel ended with an error. Interfaces are reopened
+    /// when they return.
+    fn lost(&mut self, id: u32, reason: &str) {
+        let was_connected = self.channels.iter().any(|c| c.id == id && c.connected);
+        self.close(id, &format!("Disconnected: {reason}"), false);
+        if let Some(c) = self.channels.iter_mut().find(|c| c.id == id)
+            && c.is_interface()
+        {
+            // 開けなかったリンクは、一度消えるか止まってから戻るのを待つ。
+            c.waiting = Some(Waiting {
+                present: !was_connected,
+            });
+            self.next_check = Instant::now();
+        }
+    }
+    /// Reopen the channels whose links have returned.
+    fn watch_links(&mut self) {
+        let now = Instant::now();
+        if now < self.next_check || self.channels.iter().all(|c| c.waiting.is_none()) {
+            return;
+        }
+        self.next_check = now + Duration::from_secs(1);
+        self.refresh_devices();
+        let epoch = self.epoch;
+        for c in &mut self.channels {
+            let Some(waiting) = &mut c.waiting else {
+                continue;
+            };
+            let found = returned(&self.devices, &c.name, c.identity.as_deref());
+            let was_present = std::mem::replace(&mut waiting.present, found.is_some());
+            if let Some(index) = found.filter(|_| !was_present) {
+                if let Some(device) = self.devices.iter().find(|d| d.index == index) {
+                    c.bitrates = (device.bitrate, device.data_bitrate);
+                }
+                c.reopen(index, epoch);
+            }
+        }
+    }
     fn poll(&mut self) {
         let mut ended = vec![];
         for c in &mut self.channels {
@@ -364,7 +419,7 @@ impl App {
             }
         }
         for (id, reason) in ended {
-            self.close(id, &format!("Disconnected: {reason}"), false);
+            self.lost(id, &reason);
         }
     }
 }
@@ -428,6 +483,13 @@ fn channel_row(ui: &mut egui::Ui, c: &mut Channel, focused: bool, many: bool) ->
         link_rates(ui, c);
     });
     ui.horizontal_wrapped(|ui| {
+        if c.waiting.is_some() {
+            ui.label(format!(
+                "{} Reconnects when {} returns",
+                icon::HOURGLASS,
+                c.name
+            ));
+        }
         if !c.status.is_empty() {
             appearance::status(ui, &c.status);
         }
@@ -534,7 +596,11 @@ impl App {
             ui.add_enabled_ui(d.up && !open, |ui| {
                 let source = Source::Interface(d.name.clone());
                 let selected = self.source == source;
-                if appearance::choice(ui, selected, icon::USB, &d.label).clicked() {
+                let mut response = appearance::choice(ui, selected, icon::USB, &d.label);
+                if let Some(identity) = &d.identity {
+                    response = response.on_hover_text(identity);
+                }
+                if response.clicked() {
                     self.source = source;
                 }
             });
@@ -800,6 +866,7 @@ impl App {
         match channel.map(|c| (c.id, c.worker.is_some())) {
             Some((_, true)) => self.stop_for(action),
             Some((id, false)) => {
+                // 管理画面で変えたリンクには自動で再接続しない。
                 self.close(id, "Closed to change the link", true);
                 self.page = Page::Devices;
                 self.manager.start(action, ui.ctx().clone());
@@ -929,11 +996,14 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
+        self.watch_links();
         #[cfg(target_os = "linux")]
         self.poll_manager(ui.ctx());
         self.zoom = ui.ctx().zoom_factor();
         if self.channels.iter().any(|c| c.worker.is_some()) {
             ui.ctx().request_repaint_after(Duration::from_millis(40));
+        } else if self.channels.iter().any(|c| c.waiting.is_some()) {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         let connected = self.connected();
         let targeted = self.target().is_some();
@@ -1192,10 +1262,11 @@ fn channels_keep_their_motors_and_survive_the_loss_of_another() {
 
     let i = index(&app, a);
     app.channels[i].worker.as_mut().unwrap().shutdown();
-    app.close(a, "Disconnected: CAN interface disconnected or down", false);
+    app.lost(a, "CAN interface disconnected or down");
     let c = &app.channels[index(&app, a)];
     assert!(c.worker.is_none() && c.candidates.is_empty());
     assert!(c.status.starts_with("Disconnected: CAN interface"));
+    assert!(c.waiting.is_none(), "a simulator does not return");
 
     let i = index(&app, b);
     let since = app.channels[i].elapsed().unwrap();
@@ -1210,6 +1281,33 @@ fn channels_keep_their_motors_and_survive_the_loss_of_another() {
     let mut channels: Vec<_> = app.history.channels().collect();
     channels.sort();
     assert_eq!(channels, ["simulator", "simulator 2"]);
+}
+
+#[cfg(test)]
+#[test]
+fn a_lost_link_is_reopened_only_when_it_returns() {
+    let device = |up, identity: Option<&str>| Device {
+        name: "can0".into(),
+        index: 7,
+        up,
+        label: String::new(),
+        virtual_can: false,
+        driver: None,
+        bitrate: None,
+        data_bitrate: None,
+        fd_supported: None,
+        attached_slcan: false,
+        identity: identity.map(str::to_owned),
+    };
+    let usb = Some("1d50:606f serial A");
+    assert_eq!(returned(&[device(true, usb)], "can0", usb), Some(7));
+    assert_eq!(returned(&[device(false, usb)], "can0", usb), None);
+    assert_eq!(
+        returned(&[device(true, Some("1d50:606f serial B"))], "can0", usb),
+        None
+    );
+    assert_eq!(returned(&[device(true, None)], "can0", None), Some(7));
+    assert_eq!(returned(&[device(true, usb)], "can1", usb), None);
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -1291,4 +1389,49 @@ fn empty_vcan_recovers_with_a_new_peer() {
     peer.wait().unwrap();
     assert_eq!(found, 2);
     assert_eq!(app.archives.len(), 1);
+}
+
+/// The link goes down and up again: the channel is reopened, and nothing
+/// that was sent before returns.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires root and a dedicated UP vcan link in the guest"]
+fn a_vcan_that_returns_is_reopened_without_transmission() {
+    use std::process::Command as Process;
+    let name = std::env::var("DM_VCAN_B").unwrap();
+    let ip = |state: &str| {
+        let status = Process::new("ip")
+            .args(["link", "set", &name, state])
+            .status();
+        assert!(status.unwrap().success());
+    };
+    let mut app = App::new(Source::Interface(name.clone()));
+    app.refresh_devices();
+    app.connect();
+    wait(&mut app, |app| app.only().connected);
+    let frame = can::Frame::classic(can::StandardId::new(0x42).unwrap(), &[1]).unwrap();
+    app.only()
+        .transmit(Transmit::Periodic(Some(worker::Schedule {
+            frame,
+            interval: Duration::from_millis(10),
+            count: None,
+        })));
+    wait(&mut app, |app| app.only().streaming);
+    ip("down");
+    wait(&mut app, |app| app.only().waiting.is_some());
+    assert!(!app.only().streaming);
+    ip("up");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !app.only().connected {
+        assert!(Instant::now() < end, "{}", app.only().status);
+        app.watch_links();
+        app.poll();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let c = app.only();
+    assert!(!c.streaming && !c.queue_active && c.candidates.is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    app.poll();
+    let sent = app.only().worker.as_ref().unwrap().counters.snapshot()[0];
+    assert_eq!(sent, 0, "the new connection sent frames on its own");
 }

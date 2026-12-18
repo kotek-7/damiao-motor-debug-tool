@@ -46,6 +46,7 @@ run() {
  export DM_VCAN_A=vcanA DM_VCAN_B=vcanB
  /gui-test --list | grep -q "gui::empty_vcan_recovers_with_a_new_peer: test" || return 1
  /gui-test --ignored --exact gui::empty_vcan_recovers_with_a_new_peer --nocapture || return 1
+ /gui-test --ignored --exact gui::a_vcan_that_returns_is_reopened_without_transmission --nocapture || return 1
  /test --ignored --exact two_channel_round_trip --nocapture || return 1
  /tool-test --ignored --exact queue_validates_before_send_and_preserves_order --nocapture || return 1
  /tool-test --ignored --exact raw_cli_submits_one_padded_frame --nocapture || return 1
