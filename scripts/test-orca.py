@@ -87,7 +87,7 @@ def wait_spoken(message):
 
 
 Atspi.init()
-app = subprocess.Popen([os.environ["DM_UI_BIN"], "gui"])
+app = subprocess.Popen([os.environ["DM_UI_BIN"], "gui"], cwd=os.environ["DM_SPEECH_BASE"])
 try:
     wait("Simulator", timeout=30)
     windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
@@ -128,7 +128,7 @@ try:
         key("a")
         key("Control_L", 0)
         for c in value:
-            key(c)
+            key({".": "period"}.get(c, c))
 
     def shown(name):
         return any(n == name for _, n, _, _ in tree())
@@ -168,11 +168,21 @@ try:
     wait("No feedback received")
     tab("ESC 011 · Master 003")
     assert sample_frame() == latest
+    tab("Mark this sample as point A")
+    tab("Previous sample")
+    wait("A ", prefix=True)
+    tab("Waveform file")
+    edit("CSV path", "wave.csv")
+    tab("Save samples")
+    wait("Saved 2 samples")
+    tab("Open waveform file")
+    wait("wave.csv")
+    tab("Close waveform file")
     tab("Disconnect")
     wait("Disconnected by operator", prefix=True)
     time.sleep(1.4)
     print(
-        "keyboard register edits + driving + waveform inspection passed",
+        "keyboard register edits + driving + waveform files passed",
         flush=True,
     )
 finally:

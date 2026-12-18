@@ -938,12 +938,7 @@ impl eframe::App for App {
                                 "Registers",
                                 self.connected && self.selected.is_some(),
                             ),
-                            (
-                                Page::Drive,
-                                icon::WAVE_SINE,
-                                "Drive and waveforms",
-                                self.waveform.has_target() || self.selected.is_some(),
-                            ),
+                            (Page::Drive, icon::WAVE_SINE, "Drive and waveforms", true),
                             (
                                 Page::Traffic,
                                 icon::ARROWS_DOWN_UP,

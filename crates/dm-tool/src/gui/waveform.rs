@@ -9,6 +9,7 @@ use eframe::egui;
 use egui_plot::{AxisHints, GridInput, Line, LineStyle, Plot, uniform_grid_spacer};
 use std::{
     collections::{HashMap, VecDeque},
+    io,
     path::Path,
     time::Duration,
 };
@@ -18,7 +19,6 @@ struct Sample {
     sequence: usize,
     time: Duration,
     f: Feedback,
-    payload: [u8; 8],
     limits: Option<Limits>,
 }
 /// How the codes of the feedback are shown.
@@ -90,9 +90,24 @@ fn nearest(data: &[Sample], t: f64) -> usize {
         right
     }
 }
-fn slope(start: Sample, end: Sample, index: usize, units: Units) -> Option<f64> {
-    let dt = end.time.checked_sub(start.time)?.as_secs_f64();
-    (dt > 0.).then(|| (end.values(units)[index] - start.values(units)[index]) / dt)
+/// The change from one sample to another, in the units shown.
+struct Difference {
+    /// Negative when the second sample is the earlier one.
+    seconds: f64,
+    values: [f64; 5],
+}
+impl Difference {
+    fn between(a: Sample, b: Sample, units: Units) -> Self {
+        let (va, vb) = (a.values(units), b.values(units));
+        Self {
+            seconds: b.time.as_secs_f64() - a.time.as_secs_f64(),
+            values: std::array::from_fn(|i| vb[i] - va[i]),
+        }
+    }
+    /// None for two samples received at the same time.
+    fn slope(&self, index: usize) -> Option<f64> {
+        (self.seconds != 0.).then(|| self.values[index] / self.seconds)
+    }
 }
 const SERIES: [&str; 5] = ["Position", "Velocity", "Torque", "MOS", "Winding"];
 /// Grid steps that label three to five values on the vertical axis. The
@@ -114,12 +129,18 @@ fn value_steps(input: GridInput) -> [f64; 3] {
 }
 
 pub(super) const VISIBLE_SAMPLES: [usize; 4] = [25, 100, 500, 4096];
+/// Samples read back from a saved waveform.
+struct File {
+    name: String,
+    samples: Vec<Sample>,
+}
 pub(super) struct Waveform {
     samples: VecDeque<Sample>,
     limits: HashMap<Motor, Limits>,
     anchor: Option<Sample>,
     evicted: usize,
     target: Option<Motor>,
+    file: Option<File>,
     pub(super) visible: usize,
     pub(super) rpm: bool,
     series: [bool; 5],
@@ -127,7 +148,7 @@ pub(super) struct Waveform {
     selected_sample: Option<usize>,
     follow: bool,
     path: String,
-    export_result: String,
+    file_result: String,
 }
 impl Default for Waveform {
     fn default() -> Self {
@@ -137,6 +158,7 @@ impl Default for Waveform {
             anchor: None,
             evicted: 0,
             target: None,
+            file: None,
             visible: 100,
             rpm: false,
             series: [true, true, true, false, false],
@@ -144,7 +166,7 @@ impl Default for Waveform {
             selected_sample: None,
             follow: true,
             path: String::new(),
-            export_result: String::new(),
+            file_result: String::new(),
         }
     }
 }
@@ -154,9 +176,6 @@ impl Waveform {
         self.limits.insert(m, limits);
     }
 
-    pub fn has_target(&self) -> bool {
-        self.target.is_some()
-    }
     pub fn last(&self, m: Motor) -> Option<(Duration, Feedback)> {
         self.samples
             .iter()
@@ -171,9 +190,7 @@ impl Waveform {
         if rx.origin == Origin::OwnEcho {
             return;
         }
-        if let Ok(f) = Feedback::decode(&rx.frame, motors)
-            && let Ok(payload) = rx.frame.data().try_into()
-        {
+        if let Ok(f) = Feedback::decode(&rx.frame, motors) {
             if self.samples.len() == 4096 {
                 self.samples.pop_front();
                 self.evicted += 1;
@@ -183,45 +200,111 @@ impl Waveform {
                 time: record.elapsed,
                 limits: self.limits.get(&f.motor).copied(),
                 f,
-                payload,
             });
         }
+    }
+    /// Selections refer to the samples of one source.
+    fn restart(&mut self) {
+        self.anchor = None;
+        self.follow = self.file.is_none();
+        self.selected_sample = None;
+        // A file opens at its last sample, like the live view.
+        self.cursor = usize::MAX;
     }
     pub fn show(&mut self, ui: &mut egui::Ui, target: Option<Motor>) {
         if let Some(m) = target
             && self.target != Some(m)
         {
             self.target = Some(m);
-            self.anchor = None;
-            self.follow = true;
-            self.export_result.clear();
+            if self.file.is_none() {
+                self.restart();
+            }
+            self.file_result.clear();
         }
-        if let Some(m) = self.target {
-            self.plot(ui, m);
-        }
+        let subset = if let Some(file) = &self.file {
+            let (name, data) = (file.name.clone(), file.samples.clone());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(icon::FILE_CSV).color(appearance::LOADED));
+                ui.strong(name);
+                ui.label(source_text(&data));
+                if appearance::icon_button(ui, true, icon::X, "Close waveform file").clicked() {
+                    self.file = None;
+                    self.restart();
+                }
+            });
+            if self.file.is_some() {
+                self.plot(ui, &data, appearance::LOADED)
+            } else {
+                vec![]
+            }
+        } else if let Some(m) = self.target {
+            let data: Vec<_> = self
+                .samples
+                .iter()
+                .filter(|s| s.f.motor == m)
+                .copied()
+                .collect();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "ESC {:03X} · Master {:03X} · {} samples",
+                    m.esc.as_raw(),
+                    m.master.as_raw(),
+                    data.len()
+                ));
+                if self.evicted > 0 {
+                    ui.label(format!("{} oldest samples discarded", self.evicted));
+                }
+            });
+            self.plot(ui, &data, appearance::PLOT)
+        } else {
+            vec![]
+        };
+        self.file_controls(ui, &subset);
     }
-    fn plot(&mut self, ui: &mut egui::Ui, m: Motor) {
-        let data: Vec<_> = self
-            .samples
-            .iter()
-            .filter(|s| s.f.motor == m)
-            .copied()
-            .collect();
+    fn file_controls(&mut self, ui: &mut egui::Ui, subset: &[Sample]) {
+        ui.collapsing("Waveform file", |ui| {
+            let l = ui.label("CSV path");
+            ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
+            let named = !self.path.trim().is_empty();
+            let path = Path::new(self.path.trim()).to_owned();
+            ui.horizontal_wrapped(|ui| {
+                let ready = named && !subset.is_empty();
+                if appearance::button(ui, ready, icon::EXPORT, "Save samples").clicked() {
+                    self.file_result = match export(&path, subset) {
+                        Ok(()) => format!("Saved {} samples", subset.len()),
+                        Err(e) => format!("Save failed: {e}"),
+                    };
+                }
+                if appearance::button(ui, named, icon::FOLDER_OPEN, "Open waveform file").clicked()
+                {
+                    self.file_result = match import(&path) {
+                        Ok(samples) => {
+                            let name = path.file_name().unwrap_or(path.as_os_str());
+                            self.file = Some(File {
+                                name: name.to_string_lossy().into_owned(),
+                                samples,
+                            });
+                            self.restart();
+                            String::new()
+                        }
+                        Err(e) => format!("Open failed: {e}"),
+                    };
+                }
+            });
+            if !self.file_result.is_empty() {
+                ui.label(&self.file_result);
+            }
+        });
+    }
+    /// Returns the samples of the selected range, or all when none is.
+    fn plot(&mut self, ui: &mut egui::Ui, data: &[Sample], color: egui::Color32) -> Vec<Sample> {
+        let live = self.file.is_none();
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "ESC {:03X} · Master {:03X} · {} samples",
-                m.esc.as_raw(),
-                m.master.as_raw(),
-                data.len()
-            ));
             for rpm in [false, true] {
                 ui.selectable_value(&mut self.rpm, rpm, velocity_unit(rpm).0);
             }
-            if self.evicted > 0 {
-                ui.label(format!("{} oldest samples discarded", self.evicted));
-            }
             if !data.is_empty() {
-                ui.label("Show latest");
+                ui.label(if live { "Show latest" } else { "Show last" });
                 for n in VISIBLE_SAMPLES {
                     ui.radio_value(&mut self.visible, n, n.to_string());
                 }
@@ -229,7 +312,7 @@ impl Waveform {
         });
         if data.is_empty() {
             ui.label("No feedback received");
-            return;
+            return vec![];
         }
         let units = Units {
             scaled: data.iter().all(|s| s.limits.is_some()),
@@ -250,11 +333,11 @@ impl Waveform {
                 if ui.button("Follow latest retained sample").clicked() {
                     self.follow = true;
                 }
-                return;
+                return vec![];
             }
         }
         let range = &data[data.len().saturating_sub(self.visible)..];
-        let link = egui::Id::unique(("feedback", m, self.visible));
+        let link = egui::Id::unique(("feedback", live, data[0].f.motor, self.visible));
         for (i, name) in SERIES.iter().enumerate() {
             if !self.series[i] {
                 continue;
@@ -284,17 +367,17 @@ impl Waveform {
                 .include_y(high + margin)
                 .show(ui, |plot| {
                     if let Some(t) = self.anchor {
-                        plot.vline(egui_plot::VLine::new("Range start", t.time.as_secs_f64()));
+                        plot.vline(egui_plot::VLine::new("Point A", t.time.as_secs_f64()));
                     }
                     if !self.follow
                         && let Some(point) = data.get(self.cursor)
                     {
                         plot.vline(
-                            egui_plot::VLine::new("Selected sample", point.time.as_secs_f64())
+                            egui_plot::VLine::new("Point B", point.time.as_secs_f64())
                                 .style(LineStyle::dashed_dense()),
                         );
                     }
-                    plot.line(Line::new(*name, points).color(appearance::PLOT));
+                    plot.line(Line::new(*name, points).color(color));
                 });
             let label = format!("{name} plot");
             ui.ctx()
@@ -317,7 +400,11 @@ impl Waveform {
                 self.follow = false;
             }
         }
-        ui.label("Elapsed time at reception (s)");
+        ui.label(if live {
+            "Elapsed time at reception (s)"
+        } else {
+            "Elapsed time at reception, as saved (s)"
+        });
         self.cursor = if self.follow {
             data.len() - 1
         } else {
@@ -333,15 +420,17 @@ impl Waveform {
                 self.follow = false;
                 self.cursor += 1;
             }
-            let mark = "Mark range start at this sample";
+            let mark = "Mark this sample as point A";
             if appearance::icon_button(ui, true, icon::FLAG, mark).clicked() {
                 self.anchor = Some(data[self.cursor]);
             }
             let marked = self.anchor.is_some();
-            if appearance::icon_button(ui, marked, icon::FLAG_BANNER, "Clear range").clicked() {
+            if appearance::icon_button(ui, marked, icon::FLAG_BANNER, "Clear point A").clicked() {
                 self.anchor = None;
             }
-            ui.checkbox(&mut self.follow, "Follow latest");
+            if live {
+                ui.checkbox(&mut self.follow, "Follow latest");
+            }
         });
         let s = data[self.cursor];
         self.selected_sample = Some(s.sequence);
@@ -361,8 +450,7 @@ impl Waveform {
             .filter(|(i, _)| self.series[*i])
             .map(|(i, name)| {
                 let unit = units.name(i);
-                let digits = if unit == "raw" || unit == "°C" { 0 } else { 4 };
-                format!("{name} {:.digits$} {unit}", s.values(units)[i])
+                format!("{name} {:.*} {unit}", digits(unit), s.values(units)[i])
             })
             .collect();
         if !readings.is_empty() {
@@ -371,77 +459,107 @@ impl Waveform {
         ui.monospace(format!(
             "Sample RX · ID {:03X} · {}",
             s.f.motor.master.as_raw(),
-            hex::encode_upper(s.payload)
+            hex::encode_upper(s.f.payload())
         ));
-        let subset = match self.anchor {
-            Some(t) => {
-                let lo = t.sequence.min(s.sequence);
-                let hi = t.sequence.max(s.sequence);
-                if !data.iter().any(|point| point.sequence == t.sequence) {
-                    ui.label("Range start no longer retained");
-                    &data[..0]
-                } else {
-                    let selected = &data[data.partition_point(|v| v.sequence < lo)
-                        ..data.partition_point(|v| v.sequence <= hi)];
-                    ui.label(format!(
-                        "Range {:.6}–{:.6} s · {} samples",
-                        selected[0].time.as_secs_f64(),
-                        selected[selected.len() - 1].time.as_secs_f64(),
-                        selected.len()
-                    ));
-                    for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
-                        if let Some(rate) =
-                            slope(selected[0], selected[selected.len() - 1], i, units)
-                        {
-                            ui.label(format!("{name} slope: {rate:.5} {}/s", units.name(i)));
-                        }
-                    }
-                    selected
-                }
-            }
-            None => data.as_slice(),
+        let Some(a) = self.anchor else {
+            return data.to_vec();
         };
-        ui.collapsing("Export waveform CSV", |ui| {
-            let l = ui.label("CSV path");
-            ui.text_edit_singleline(&mut self.path).labelled_by(l.id);
-            let ready = !self.path.trim().is_empty() && !subset.is_empty();
-            if appearance::button(ui, ready, icon::EXPORT, "Save captured samples").clicked() {
-                self.export_result = match export(Path::new(&self.path), subset) {
-                    Ok(()) => format!("Saved {} samples", subset.len()),
-                    Err(e) => format!("Export failed: {e}"),
-                };
-            }
-            if !self.export_result.is_empty() {
-                ui.label(&self.export_result);
-            }
-        });
+        let Ok(start) = data.binary_search_by_key(&a.sequence, |s| s.sequence) else {
+            ui.label("Point A no longer retained");
+            return vec![];
+        };
+        let (lo, hi) = (start.min(self.cursor), start.max(self.cursor));
+        let selected = &data[lo..=hi];
+        self.difference(ui, a, s, selected.len(), units);
+        selected.to_vec()
+    }
+    fn difference(&self, ui: &mut egui::Ui, a: Sample, b: Sample, count: usize, units: Units) {
+        let d = Difference::between(a, b, units);
+        ui.label(format!(
+            "A {:.6} s · B {:.6} s · Δt {:+.6} s · {count} samples",
+            a.time.as_secs_f64(),
+            b.time.as_secs_f64(),
+            d.seconds
+        ));
+        egui::Grid::new("difference")
+            .num_columns(3)
+            .striped(true)
+            .show(ui, |ui| {
+                for heading in ["", "Δ (B − A)", "Slope"] {
+                    ui.strong(heading);
+                }
+                ui.end_row();
+                for (i, name) in SERIES.iter().enumerate().filter(|(i, _)| self.series[*i]) {
+                    let unit = units.name(i);
+                    ui.label(*name);
+                    // 負のゼロを「-0.0000」と表示しない。
+                    let change = d.values[i] + 0.;
+                    ui.monospace(format!("{change:+.*} {unit}", digits(unit)));
+                    ui.monospace(match d.slope(i) {
+                        Some(rate) => format!("{:+.5} {}", rate + 0., per_second(unit)),
+                        None => "– (Δt = 0)".into(),
+                    });
+                    ui.end_row();
+                }
+            });
     }
 }
+fn source_text(data: &[Sample]) -> String {
+    let motor = data
+        .first()
+        .map(|s| {
+            let m = s.f.motor;
+            format!(
+                "ESC {:03X} · Master {:03X} · ",
+                m.esc.as_raw(),
+                m.master.as_raw()
+            )
+        })
+        .unwrap_or_default();
+    format!("{motor}{} samples", data.len())
+}
+fn per_second(unit: &str) -> String {
+    match unit.strip_suffix("/s") {
+        Some(base) => format!("{base}/s²"),
+        None => format!("{unit}/s"),
+    }
+}
+fn digits(unit: &str) -> usize {
+    if unit == "raw" || unit == "°C" { 0 } else { 4 }
+}
 
-fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
+const COLUMNS: [&str; 16] = [
+    "worker_elapsed_ns",
+    "esc_id",
+    "master_id",
+    "state",
+    "position_raw",
+    "velocity_raw",
+    "torque_raw",
+    "mos_c",
+    "winding_c",
+    "position_rad",
+    "velocity_rad_s",
+    "torque_nm",
+    "observation_interval_ns",
+    "pmax_rad",
+    "vmax_rad_s",
+    "tmax_nm",
+];
+fn export(path: &Path, data: &[Sample]) -> io::Result<()> {
     super::save_new(path, |out| {
         let mut file = csv::Writer::from_writer(out);
-        file.write_record([
-            "worker_elapsed_ns",
-            "esc_id",
-            "master_id",
-            "state",
-            "position_raw",
-            "velocity_raw",
-            "torque_raw",
-            "mos_c",
-            "winding_c",
-            "position_rad",
-            "velocity_rad_s",
-            "torque_nm",
-            "observation_interval_ns",
-        ])?;
+        file.write_record(COLUMNS)?;
         for (i, sample) in data.iter().enumerate() {
             let f = sample.f;
             let physical = sample
                 .limits
                 .map(|limits| physical(f, limits).map(|n| n.to_string()));
             let [position, velocity, torque] = physical.unwrap_or_default();
+            let full_scale = sample
+                .limits
+                .map(|l| [l.position, l.velocity, l.torque].map(|n| n.to_string()));
+            let [pmax, vmax, tmax] = full_scale.unwrap_or_default();
             let interval = i
                 .checked_sub(1)
                 .map(|prev| (sample.time - data[prev].time).as_nanos().to_string());
@@ -459,10 +577,126 @@ fn export(path: &Path, data: &[Sample]) -> std::io::Result<()> {
                 velocity,
                 torque,
                 interval,
+                pmax,
+                vmax,
+                tmax,
             ))?;
         }
         file.flush()
     })
+}
+/// Reads a file saved by `export`. Physical values follow from the raw
+/// codes and the full-scale columns, which may be empty.
+fn import(path: &Path) -> io::Result<Vec<Sample>> {
+    let mut file = csv::Reader::from_path(path)?;
+    let headers = file.headers()?.clone();
+    let column = |name: &str| {
+        headers
+            .iter()
+            .position(|h| h == name)
+            .ok_or_else(|| io::Error::other(format!("no {name} column")))
+    };
+    let [
+        time,
+        esc,
+        master,
+        state,
+        position,
+        velocity,
+        torque,
+        mos,
+        winding,
+    ] = [
+        "worker_elapsed_ns",
+        "esc_id",
+        "master_id",
+        "state",
+        "position_raw",
+        "velocity_raw",
+        "torque_raw",
+        "mos_c",
+        "winding_c",
+    ]
+    .map(column);
+    let [
+        time,
+        esc,
+        master,
+        state,
+        position,
+        velocity,
+        torque,
+        mos,
+        winding,
+    ] = [
+        time?, esc?, master?, state?, position?, velocity?, torque?, mos?, winding?,
+    ];
+    let full_scale = ["pmax_rad", "vmax_rad_s", "tmax_nm"].map(|n| column(n).ok());
+    let mut samples: Vec<Sample> = vec![];
+    for (row, record) in file.records().enumerate() {
+        let record = record?;
+        let line = row + 2;
+        let invalid = |name: &str| io::Error::other(format!("line {line}: invalid {name}"));
+        let cell = |i: usize| record.get(i).unwrap_or("").trim();
+        fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
+            text.parse().ok()
+        }
+        let id = |i, name: &str| {
+            number(cell(i))
+                .and_then(can::StandardId::new)
+                .ok_or_else(|| invalid(name))
+        };
+        let motor = Motor {
+            esc: id(esc, "esc_id")?,
+            master: id(master, "master_id")?,
+        };
+        let code = |i, name: &str, max: u16| {
+            number::<u16>(cell(i))
+                .filter(|v| *v <= max)
+                .ok_or_else(|| invalid(name))
+        };
+        let byte = |i, name: &str| number::<u8>(cell(i)).ok_or_else(|| invalid(name));
+        let f = Feedback {
+            motor,
+            state: code(state, "state", 15)? as u8,
+            position: code(position, "position_raw", u16::MAX)?,
+            velocity: code(velocity, "velocity_raw", 4095)?,
+            torque: code(torque, "torque_raw", 4095)?,
+            mos_celsius: byte(mos, "mos_c")?,
+            winding_celsius: byte(winding, "winding_c")?,
+        };
+        let scale = full_scale.map(|i| i.map(cell).filter(|t| !t.is_empty()));
+        let limits = match scale {
+            [Some(p), Some(v), Some(t)] => {
+                let [p, v, t] = [p, v, t].map(|n| number::<f32>(n).filter(|n| *n > 0.));
+                let (Some(p), Some(v), Some(t)) = (p, v, t) else {
+                    return Err(invalid("full-scale value"));
+                };
+                Some(Limits::new(p, v, t, 0., 0.))
+            }
+            _ => None,
+        };
+        let nanos: u64 = number(cell(time)).ok_or_else(|| invalid("worker_elapsed_ns"))?;
+        let time = Duration::from_nanos(nanos);
+        if samples.last().is_some_and(|s| s.time > time) {
+            return Err(io::Error::other(format!(
+                "line {line}: earlier than the row before"
+            )));
+        }
+        samples.push(Sample {
+            sequence: samples.len(),
+            time,
+            f,
+            limits,
+        });
+    }
+    if samples.is_empty() {
+        return Err(io::Error::other("no samples"));
+    }
+    if samples.iter().any(|s| s.f.motor != samples[0].f.motor) {
+        return Err(io::Error::other("samples of more than one motor"));
+    }
+    Ok(samples)
 }
 
 #[cfg(test)]
@@ -507,14 +741,12 @@ mod tests {
             sequence: 0,
             time: Duration::ZERO,
             f,
-            payload: [0; 8],
             limits: None,
         };
         let b = Sample {
             sequence: 1,
             time: Duration::from_secs(2),
             f: Feedback { position: 20, ..f },
-            payload: [0; 8],
             limits: w.limits.get(&motor).copied(),
         };
         for (t, expected) in [(-1., 0), (0.5, 0), (1., 0), (1.5, 1), (4., 1)] {
@@ -529,9 +761,9 @@ mod tests {
             rpm: true,
         };
         assert!((b.values(rpm)[1] - 95.492_965).abs() < 1e-5);
-        assert_eq!(slope(a, a, 0, raw), None);
-        assert_eq!(slope(b, a, 0, raw), None);
-        assert_eq!(slope(a, b, 0, raw), Some(10.));
+        assert_eq!(Difference::between(a, a, raw).slope(0), None);
+        assert_eq!(Difference::between(b, a, raw).slope(0), Some(10.));
+        assert_eq!(Difference::between(a, b, raw).slope(0), Some(10.));
         let packet = Record {
             elapsed: Duration::ZERO,
             traffic: Traffic::Received(can::Reception {
@@ -558,5 +790,117 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(&rows[0][10], "");
         assert_eq!(&rows[1][10], "10");
+    }
+    fn line(limits: Option<Limits>) -> Vec<Sample> {
+        let id = |n| can::StandardId::new(n).unwrap();
+        let motor = Motor {
+            esc: id(0x11),
+            master: id(2),
+        };
+        // 位置は10 msごとに100コード増え、速度とトルクは一定。
+        (0..50)
+            .map(|i| Sample {
+                sequence: i,
+                time: Duration::from_millis(10 * i as u64 + 3),
+                f: Feedback {
+                    motor,
+                    state: 1,
+                    position: 30000 + 100 * i as u16,
+                    velocity: 2048,
+                    torque: 2047,
+                    mos_celsius: 30,
+                    winding_celsius: 31 + (i / 25) as u8,
+                },
+                limits,
+            })
+            .collect()
+    }
+    #[test]
+    fn a_saved_straight_line_reads_back_with_the_same_slope() {
+        let limits = Some(Limits::new(12.5, 30., 10., 0., 0.));
+        let dir = tempfile::tempdir().unwrap();
+        for (name, limits) in [("scaled.csv", limits), ("raw.csv", None)] {
+            let saved = line(limits);
+            let path = dir.path().join(name);
+            export(&path, &saved).unwrap();
+            let read = import(&path).unwrap();
+            assert_eq!(read.len(), saved.len());
+            for (r, s) in read.iter().zip(&saved) {
+                assert_eq!((r.sequence, r.time, r.f), (s.sequence, s.time, s.f));
+                assert_eq!(r.limits.map(|l| l.position), s.limits.map(|l| l.position));
+            }
+            let units = Units {
+                scaled: limits.is_some(),
+                rpm: false,
+            };
+            let d = Difference::between(read[10], read[30], units);
+            assert!((d.seconds - 0.2).abs() < 1e-12);
+            let step = if limits.is_some() {
+                2. * 100. / 65535. * 12.5
+            } else {
+                100.
+            };
+            let slope = d.slope(0).unwrap();
+            assert!((slope - step / 0.01).abs() < 1e-6, "{name}: {slope}");
+            assert_eq!(units.name(0), if limits.is_some() { "rad" } else { "raw" });
+            assert_eq!(d.slope(1), Some(0.));
+            assert_eq!(d.values[4], 1.);
+        }
+        let header = std::fs::read_to_string(dir.path().join("scaled.csv")).unwrap();
+        assert!(header.starts_with("worker_elapsed_ns,esc_id,master_id,state,"));
+        assert!(
+            header
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(",pmax_rad,vmax_rad_s,tmax_nm")
+        );
+    }
+    #[test]
+    fn opening_rejects_files_it_cannot_show_faithfully() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            import(&path).map(|s| s.len()).map_err(|e| e.to_string())
+        };
+        let header = COLUMNS.join(",");
+        let row = |t: u32, esc: u16| format!("{t},{esc},2,1,0,0,0,30,31,,,,,,,");
+        assert_eq!(
+            open(
+                "ok.csv",
+                &format!("{header}\n{}\n{}\n", row(1, 1), row(1, 1))
+            ),
+            Ok(2)
+        );
+        assert_eq!(open("empty.csv", &header), Err("no samples".into()));
+        let earlier = format!("{header}\n{}\n{}\n", row(2, 1), row(1, 1));
+        assert_eq!(
+            open("order.csv", &earlier),
+            Err("line 3: earlier than the row before".into())
+        );
+        let mixed = format!("{header}\n{}\n{}\n", row(1, 1), row(2, 3));
+        assert_eq!(
+            open("mixed.csv", &mixed),
+            Err("samples of more than one motor".into())
+        );
+        let wide = format!("{header}\n1,1,2,1,0,4096,0,30,31,,,,,,,\n");
+        assert_eq!(
+            open("wide.csv", &wide),
+            Err("line 2: invalid velocity_raw".into())
+        );
+        assert_eq!(
+            open("traffic.csv", "worker_elapsed_ns,channel\n1,can0\n"),
+            Err("no esc_id column".into())
+        );
+        // ゼロ時間差の2点は、傾きを出さずに差だけを示す。
+        let path = dir.path().join("ok.csv");
+        let same = import(&path).unwrap();
+        let units = Units {
+            scaled: false,
+            rpm: false,
+        };
+        let d = Difference::between(same[0], same[1], units);
+        assert_eq!((d.seconds, d.slope(0)), (0., None));
     }
 }

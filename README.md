@@ -59,7 +59,9 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 
 **Drive and waveforms** で指令値を決め、<kbd>Start periodic transmission</kbd> → <kbd>Enable</kbd> の順に押すとモーターが動きます。送信中に変えた値はすぐに反映されます。<kbd>Disable</kbd> で力が抜けます。
 
-位置・速度・トルク・温度は、指令への応答から波形になります。点を選べばその時刻の値と元の受信データが、2点を選べば傾きが分かり、CSVに保存できます。
+位置・速度・トルク・温度は、指令への応答から波形になります。点を選べばその時刻の値と元の受信データが、2点を選べば時間差・変化量・傾きが分かります。
+
+波形は **Waveform file** でCSVに保存し（2点を選んでいればその間だけ）、<kbd>Open waveform file</kbd> で開き直して同じように調べられます。開いた波形は橙色の線とファイル名で示され、<kbd>✕</kbd> で受信中の波形に戻ります。
 
 | モード | 指令 |
 |---|---|

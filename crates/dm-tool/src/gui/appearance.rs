@@ -10,6 +10,8 @@ const FOCUS: Color32 = Color32::from_rgb(51, 73, 94);
 const BORDER: Color32 = Color32::from_rgb(178, 195, 209);
 const WARNING: Color32 = Color32::from_rgb(255, 215, 133);
 pub(super) const PLOT: Color32 = Color32::from_rgb(0x7f, 0xb4, 0xf5);
+/// Waveforms read from a file rather than received.
+pub(super) const LOADED: Color32 = Color32::from_rgb(0xf0, 0xa8, 0x6c);
 pub const ERROR: Color32 = Color32::from_rgb(255, 178, 185);
 pub fn add_icons(context: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -168,6 +170,7 @@ mod tests {
             ("group", GROUP, TEXT, BORDER, 1.),
             ("group failure", GROUP, ERROR, BORDER, 1.),
             ("warning", PANEL, WARNING, BORDER, 1.),
+            ("loaded", PANEL, LOADED, BORDER, 1.),
             ("failure", PANEL, ERROR, BORDER, 1.),
         ] {
             let t = ratio(fg, bg, alpha);

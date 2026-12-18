@@ -25,7 +25,7 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact separate_motor_p
 
 ## GUIと配布パッケージ
 
-`bash scripts/test-orca.sh` は独立したXvfbとD-Busで、探索、失敗行への移動、設定の編集、運転、波形、切断をキーボード操作する。Orca、Speech Dispatcher、eSpeak NG、PythonのPyGObject・AT-SPI、xauth、xwininfo、libXtstを使用する。テーマの指定色と人が実際に見聞きする表示・音声は評価条件が異なる。
+`bash scripts/test-orca.sh` は独立したXvfbとD-Busで、探索、失敗行への移動、設定の編集、運転、波形の確認と保存・読込、切断をキーボード操作する。Orca、Speech Dispatcher、eSpeak NG、PythonのPyGObject・AT-SPI、xauth、xwininfo、libXtstを使用する。テーマの指定色と人が実際に見聞きする表示・音声は評価条件が異なる。
 
 `bash packaging/build.sh dist/candidates` はdist、nFPM、cargo-aboutを使用する。`bash packaging/test-distribution.sh dist/candidates` はチェックサムを照合し、UbuntuとFedoraのコンテナでインストール、CLI復号、GUI起動、削除を試す。
 
@@ -38,3 +38,17 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact separate_motor_p
 ## CSVの形式
 
 波形と通信履歴のCSVは本ツール独自の列構成で、公式ツールの保存形式との互換性はない。
+
+波形CSVは1行が1回の受信で、1つのモーターの値だけを持つ。
+
+| 列 | 内容 |
+|---|---|
+| `worker_elapsed_ns` | 受信時刻（ns）。上の行より前の時刻は読み込めない |
+| `esc_id`、`master_id`、`state` | 十進のID、状態コード |
+| `position_raw`、`velocity_raw`、`torque_raw` | 換算前のコード（16 bit、12 bit、12 bit） |
+| `mos_c`、`winding_c` | 温度（°C） |
+| `position_rad`、`velocity_rad_s`、`torque_nm` | 物理値。上限値が分からない行は空 |
+| `observation_interval_ns` | 前の行からの間隔。先頭行は空 |
+| `pmax_rad`、`vmax_rad_s`、`tmax_nm` | 換算に使った PMAX、VMAX、TMAX。分からない行は空 |
+
+開くときは換算前のコードと上限値から物理値を計算し直す。上限値の列がないファイルは換算前のコードで表示する。
