@@ -1,15 +1,23 @@
 //! Links of the operating system. Changes run in a separate privileged
 //! process: this executable, started through polkit.
 mod linux;
+pub mod timing;
 pub use linux::run;
 #[cfg(feature = "gui")]
-pub use linux::{attached_slcan, driver, fd_supported, request, serial_ports, usb_identity};
+pub use linux::{
+    Reported, attached_slcan, driver, fd_supported, reported_timing, request, serial_ports,
+    usb_identity,
+};
 
 use clap::Subcommand;
+use timing::Timing;
 
 #[derive(Subcommand, Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Start a link, or restart it with other bit rates.
+    /// Start a link, or restart it with other bit rates or bit timing.
+    #[command(
+        after_help = "Example: dm-tool link up can0 --timing brp=3,prop-seg=6,phase-seg1=7,phase-seg2=2,sjw=1"
+    )]
     Up {
         /// CAN link name.
         name: String,
@@ -19,6 +27,20 @@ pub enum Action {
         /// Data bit rate in bit/s. Enables CAN FD.
         #[arg(long, requires = "bitrate", value_parser = clap::value_parser!(u32).range(1..=8_000_000))]
         data_bitrate: Option<u32>,
+        /// Arbitration bit timing in time quanta of the link's clock, instead of a bit rate.
+        #[arg(
+            long,
+            conflicts_with = "bitrate",
+            value_name = "brp=N,prop-seg=N,phase-seg1=N,phase-seg2=N,sjw=N"
+        )]
+        timing: Option<Timing>,
+        /// Data phase bit timing. Enables CAN FD.
+        #[arg(
+            long,
+            requires = "timing",
+            value_name = "brp=N,prop-seg=N,phase-seg1=N,phase-seg2=N,sjw=N"
+        )]
+        data_timing: Option<Timing>,
     },
     /// Stop a link.
     Down {
@@ -83,12 +105,18 @@ impl Action {
             Self::Up {
                 bitrate,
                 data_bitrate,
+                timing,
+                data_timing,
                 ..
             } => {
-                let option = |name: &str, v: &Option<u32>| v.map(|v| format!("--{name}={v}"));
+                let option = |name: &str, v: Option<String>| v.map(|v| format!("--{name}={v}"));
+                let text = |v: &Option<u32>| v.map(|v| v.to_string());
+                let segments = |v: &Option<Timing>| v.map(|v| v.to_string());
                 let options = [
-                    option("bitrate", bitrate),
-                    option("data-bitrate", data_bitrate),
+                    option("bitrate", text(bitrate)),
+                    option("data-bitrate", text(data_bitrate)),
+                    option("timing", segments(timing)),
+                    option("data-timing", segments(data_timing)),
                 ];
                 ("up", options.into_iter().flatten().collect())
             }
@@ -125,16 +153,34 @@ mod tests {
     #[test]
     fn the_privileged_process_receives_the_same_action() {
         let name = || "-can0".to_owned();
+        let segments = |brp| Timing {
+            brp,
+            prop_seg: 6,
+            phase_seg1: 7,
+            phase_seg2: 2,
+            sjw: 1,
+        };
         for action in [
             Action::Up {
                 name: name(),
                 bitrate: None,
                 data_bitrate: None,
+                timing: None,
+                data_timing: None,
             },
             Action::Up {
                 name: name(),
                 bitrate: Some(1_000_000),
                 data_bitrate: Some(5_000_000),
+                timing: None,
+                data_timing: None,
+            },
+            Action::Up {
+                name: name(),
+                bitrate: None,
+                data_bitrate: None,
+                timing: Some(segments(3)),
+                data_timing: Some(segments(1)),
             },
             Action::Down { name: name() },
             Action::AddVcan { name: name() },
@@ -149,5 +195,13 @@ mod tests {
             let parsed = Link::try_parse_from(action.arguments()).unwrap();
             assert_eq!(parsed.action, action);
         }
+        let both = [
+            "link",
+            "up",
+            "can0",
+            "--bitrate=1000000",
+            "--timing=brp=1,prop-seg=1,phase-seg1=1,phase-seg2=1,sjw=1",
+        ];
+        assert!(Link::try_parse_from(both).is_err());
     }
 }

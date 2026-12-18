@@ -141,6 +141,8 @@ struct Device {
     attached_slcan: bool,
     /// The USB device that provides the link.
     identity: Option<String>,
+    #[cfg(target_os = "linux")]
+    timing: Option<device_manager::Reported>,
 }
 /// The index of the running link with this name, provided by the same
 /// USB device when that was known.
@@ -266,6 +268,7 @@ impl App {
                             fd_supported: device_manager::fd_supported(&i.name),
                             attached_slcan: device_manager::attached_slcan(&i.name),
                             identity: device_manager::usb_identity(&i.name),
+                            timing: device_manager::reported_timing(&i.name),
                             name: i.name,
                             index: i.index,
                             up: i.up,
@@ -1387,6 +1390,8 @@ fn a_lost_link_is_reopened_only_when_it_returns() {
         fd_supported: None,
         attached_slcan: false,
         identity: identity.map(str::to_owned),
+        #[cfg(target_os = "linux")]
+        timing: None,
     };
     let usb = Some("1d50:606f serial A");
     assert_eq!(returned(&[device(true, usb)], "can0", usb), Some(7));

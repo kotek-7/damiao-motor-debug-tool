@@ -1,9 +1,16 @@
-use super::{Action, SLCAN_RATES};
+use super::{
+    Action, SLCAN_RATES,
+    timing::{Limits, Timing},
+};
 use nix::{
+    errno::Errno,
     sys::signal::{Signal, kill},
     unistd::{Pid, Uid},
 };
-use socketcan::{CanCtrlMode, CanInterface, InterfaceCanParams, nl::CanCtrlModes};
+use socketcan::{
+    CanCtrlMode, CanInterface, InterfaceCanParams,
+    nl::{CanBitTiming, CanBitTimingConst, CanCtrlModes},
+};
 use std::{
     fmt::Display,
     fs,
@@ -30,19 +37,46 @@ pub fn run(action: &Action) -> Result<(), String> {
     })
 }
 
+/// Tell apart the causes the operator handles differently.
+fn netlink(e: socketcan::Error) -> String {
+    let errno = match &e {
+        socketcan::Error::Nl(nl) => nl.errno(),
+        socketcan::Error::Io(io) => io.raw_os_error(),
+        _ => None,
+    };
+    match errno.map(Errno::from_raw) {
+        Some(Errno::EOPNOTSUPP) => format!("not supported by the driver ({e})"),
+        Some(Errno::EPERM | Errno::EACCES) => format!("permission denied ({e})"),
+        _ => e.to_string(),
+    }
+}
+
 fn apply(action: &Action) -> Result<(), String> {
     match action {
         Action::Up {
             name,
             bitrate,
             data_bitrate,
+            timing,
+            data_timing,
         } => {
             let link = find(name)?;
-            if let Some(bitrate) = *bitrate {
+            if let Some(timing) = *timing {
+                let params = step("read link", link.can_params().map_err(netlink))?;
+                let request = step(
+                    "check bit timing",
+                    timing_request(&params, timing, *data_timing),
+                )?;
+                step("stop link", link.bring_down())?;
+                step(
+                    "set bit timing (link stopped)",
+                    link.set_can_params(&request).map_err(netlink),
+                )?;
+            } else if let Some(bitrate) = *bitrate {
                 step("stop link", link.bring_down())?;
                 step(
                     "set bit rate (link stopped)",
-                    set_rates(&link, bitrate, *data_bitrate),
+                    set_rates(&link, bitrate, *data_bitrate).map_err(netlink),
                 )?;
             }
             step("start link", link.bring_up())
@@ -97,6 +131,72 @@ fn set_rates(
         bit_timing: timing(bitrate),
         data_bit_timing: timing(data_bitrate),
         ctrl_mode: Some(CanCtrlModes::from_mode(CanCtrlMode::Fd, true)),
+        ..Default::default()
+    })
+}
+
+fn limits(c: &CanBitTimingConst) -> Limits {
+    Limits {
+        tseg1: c.tseg1_min..=c.tseg1_max,
+        tseg2: c.tseg2_min..=c.tseg2_max,
+        sjw_max: c.sjw_max,
+        brp: c.brp_min..=c.brp_max,
+        brp_inc: c.brp_inc,
+    }
+}
+
+/// Netlink carries a time quantum and the segments; the kernel derives the
+/// prescaler and checks the segments again.
+fn bit_timing(timing: Timing, clock: u32) -> CanBitTiming {
+    CanBitTiming {
+        tq: timing.quantum(clock),
+        prop_seg: timing.prop_seg,
+        phase_seg1: timing.phase_seg1,
+        phase_seg2: timing.phase_seg2,
+        sjw: timing.sjw,
+        ..Default::default()
+    }
+}
+
+/// Check both phases against what the driver reports before the link is
+/// stopped, so that a refused timing leaves the link as it was.
+fn timing_request(
+    params: &InterfaceCanParams,
+    timing: Timing,
+    data_timing: Option<Timing>,
+) -> Result<InterfaceCanParams, String> {
+    let clock = params
+        .clock
+        .map(|c| c.freq)
+        .filter(|f| *f > 0)
+        .ok_or("not supported by the driver (no clock reported)")?;
+    let check = |phase: &str, timing: Timing, known: Option<&CanBitTimingConst>| {
+        let limits = known
+            .map(limits)
+            .ok_or_else(|| format!("not supported by the driver (no {phase} timing limits)"))?;
+        timing
+            .check(&limits, clock)
+            .map_err(|e| format!("{phase}: {e}"))?;
+        Ok::<_, String>(bit_timing(timing, clock))
+    };
+    let fd_on = params
+        .ctrl_mode
+        .is_some_and(|m| m.has_mode(CanCtrlMode::Fd));
+    let ctrl_mode = match data_timing {
+        Some(_) => Some(CanCtrlModes::from_mode(CanCtrlMode::Fd, true)),
+        None if fd_on => Some(CanCtrlModes::from_mode(CanCtrlMode::Fd, false)),
+        None => None,
+    };
+    Ok(InterfaceCanParams {
+        bit_timing: Some(check(
+            "arbitration",
+            timing,
+            params.bit_timing_const.as_ref(),
+        )?),
+        data_bit_timing: data_timing
+            .map(|t| check("data", t, params.data_bit_timing_const.as_ref()))
+            .transpose()?,
+        ctrl_mode,
         ..Default::default()
     })
 }
@@ -204,6 +304,38 @@ pub fn usb_identity(name: &str) -> Option<String> {
             return None;
         }
     }
+}
+
+/// The bit timing a driver reports. None where it reports nothing.
+#[cfg(feature = "gui")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reported {
+    pub clock: Option<u32>,
+    pub limits: Option<Limits>,
+    pub data_limits: Option<Limits>,
+    pub current: Option<Timing>,
+    pub data_current: Option<Timing>,
+}
+
+#[cfg(feature = "gui")]
+pub fn reported_timing(name: &str) -> Option<Reported> {
+    let params = CanInterface::open(name).ok()?.can_params().ok()?;
+    let current = |t: Option<CanBitTiming>| {
+        t.filter(|t| t.brp > 0).map(|t| Timing {
+            brp: t.brp,
+            prop_seg: t.prop_seg,
+            phase_seg1: t.phase_seg1,
+            phase_seg2: t.phase_seg2,
+            sjw: t.sjw,
+        })
+    };
+    Some(Reported {
+        clock: params.clock.map(|c| c.freq).filter(|f| *f > 0),
+        limits: params.bit_timing_const.as_ref().map(limits),
+        data_limits: params.data_bit_timing_const.as_ref().map(limits),
+        current: current(params.bit_timing),
+        data_current: current(params.data_bit_timing),
+    })
 }
 
 /// None if the driver does not report its supported modes.
