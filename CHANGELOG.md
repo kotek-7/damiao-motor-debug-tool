@@ -1,4 +1,10 @@
 # Changelog
+## [0.8.0](https://github.com/kotek-7/damiao-motor-debug-tool/compare/v0.7.0...v0.8.0)
+
+### 新機能
+
+- organize device setup by CAN driver
+
 ## [0.7.0](https://github.com/kotek-7/damiao-motor-debug-tool/compare/v0.6.0...v0.7.0)
 
 ### 修正
