@@ -251,8 +251,11 @@ fn attach_slcan(port: &str, name: &str, bitrate: u32) -> Result<(), String> {
             .process_group(0)
             .spawn(),
     )?;
-    let started = wait_until(|| exists(name) || matches!(daemon.try_wait(), Ok(Some(_))));
-    if !started || !exists(name) {
+    // slcand は slcanN を作ってから改名する。カーネルは sysfs の名前を先に変え、
+    // 名前引きへの登録は後から戻すため、sysfs ではなく名前引きで待つ。
+    let ready = || find(name).is_ok();
+    let started = wait_until(|| ready() || matches!(daemon.try_wait(), Ok(Some(_))));
+    if !started || !ready() {
         let _ = daemon.kill();
         return Err(format!("slcand could not attach {port}"));
     }
