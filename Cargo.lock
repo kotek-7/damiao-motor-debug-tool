@@ -1007,6 +1007,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dm-motor-sim"
+version = "0.7.0"
+dependencies = [
+ "can",
+ "dm-motor",
+]
+
+[[package]]
 name = "dm-tool"
 version = "0.7.0"
 dependencies = [
@@ -1015,6 +1023,7 @@ dependencies = [
  "clap",
  "csv",
  "dm-motor",
+ "dm-motor-sim",
  "eframe",
  "egui-phosphor",
  "egui_plot",

@@ -14,8 +14,9 @@ cp /usr/bin/ip /usr/bin/slcand "$guest/bin"
 cp "$bin" "$guest/test"
 dmtest=$(cargo test --locked -p dm-tool --offline --test vcan --no-run --message-format=json | python3 -c 'import json,sys;print([a["executable"] for l in sys.stdin if (a:=json.loads(l)).get("executable","") and a["target"]["kind"]==["test"]][-1])')
 cp "$dmtest" "$guest/tool-test"
-cp --parents "$PWD/target/debug/dm-tool" "$guest"
-cp "$PWD/target/debug/dm-tool" "$guest/bin/dm-tool"
+strip -o "$guest/bin/dm-tool" "$PWD/target/debug/dm-tool"
+mkdir -p "$(dirname "$guest$PWD/target/debug/dm-tool")"
+ln -s /bin/dm-tool "$guest$PWD/target/debug/dm-tool"
 gui_test=$(cargo test --locked -p dm-tool --features gui --bin dm-tool --offline --no-run --message-format=json | python3 -c 'import json,sys;print([a["executable"] for l in sys.stdin if (a:=json.loads(l)).get("executable")][-1])')
 strip -o "$guest/gui-test" "$gui_test"
 for lib in $(ldd "$bin" "$gui_test" /usr/bin/ip /usr/bin/slcand | awk '/=> \// {print $3} /^\s*\/.*ld-linux/ {print $1}' | sort -u); do cp -L --parents "$lib" "$guest"; done
@@ -47,10 +48,12 @@ run() {
  /gui-test --list | grep -q "gui::empty_vcan_recovers_with_a_new_peer: test" || return 1
  /gui-test --ignored --exact gui::empty_vcan_recovers_with_a_new_peer --nocapture || return 1
  /gui-test --ignored --exact gui::a_vcan_that_returns_is_reopened_without_transmission --nocapture || return 1
+ /gui-test --ignored --exact gui::gui_simulator_over_vcan_persists_state_switches_and_keeps_external_peer --nocapture || return 1
  /test --ignored --exact two_channel_round_trip --nocapture || return 1
  /tool-test --ignored --exact queue_validates_before_send_and_preserves_order --nocapture || return 1
  /tool-test --ignored --exact raw_cli_submits_one_padded_frame --nocapture || return 1
  /tool-test --ignored --exact separate_motor_process_and_isolated_reader --nocapture || return 1
+ /tool-test --ignored --exact independent_virtual_motors_add_stop_and_reconnect_on_vcan --nocapture || return 1
  /tool-test --ignored --exact links_are_created_attached_and_removed --nocapture || return 1
  echo 'std 42 classic 1 55' >/tmp/rows
  dm-tool queue vcanB /tmp/rows 12 200 >/tmp/run.log 2>&1 &
@@ -77,7 +80,20 @@ run() {
  for x in $(seq 1 30); do grep -q Ready /tmp/peerA.log && break; sleep .05; done
  /gui-test --ignored --exact gui::worker::tests::vcan_drives_while_reading_registers --nocapture || return 1
  kill "$peerA"; wait "$peerA" || true
- /tool-test --ignored --exact separate_motor_process_and_isolated_reader --nocapture
+ /tool-test --ignored --exact separate_motor_process_and_isolated_reader --nocapture || return 1
+ dm-tool link add-vcan vcan0 || return 1
+ dm-tool simulate vcan0 distinct >/tmp/doc-sim.log 2>&1 &
+ doc_sim=$!
+ for x in $(seq 1 30); do grep -q 'Ready on vcan0' /tmp/doc-sim.log && break; sleep .05; done
+ grep -q 'Ready on vcan0' /tmp/doc-sim.log || return 1
+ disc=$(dm-tool discover vcan0) || return 1
+ printf '%s\n' "$disc" | grep -q 'ESC 001 Master 002' || return 1
+ printf '%s\n' "$disc" | grep -q 'ESC 011 Master 003' || return 1
+ read_out=$(dm-tool read vcan0 01 02 0E) || return 1
+ printf '%s\n' "$read_out" | grep -q 'sw_ver demo (64656D6F)' || return 1
+ kill "$doc_sim"; wait "$doc_sim" || true
+ dm-tool link delete-vcan vcan0 || return 1
+ echo DOC_WALKTHROUGH_PASSED
 }
 run && echo GUEST_TEST_PASSED || echo GUEST_TEST_FAILED
 poweroff -f
@@ -86,6 +102,6 @@ chmod +x "$guest/init"
 (cd "$guest" && find . -print0 | cpio --null -o --format=newc --quiet | gzip -1 > "$d/init.cpio.gz")
 accel=tcg
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=kvm; fi
-timeout 150 qemu-system-x86_64 -accel "$accel" -m 1536M -nodefaults -no-reboot -nographic -serial stdio -nic none -kernel "$kernel" -initrd "$d/init.cpio.gz" -append 'console=ttyS0 quiet panic=-1' > "$d/serial.log" 2>&1 || true
+timeout 150 qemu-system-x86_64 -accel "$accel" -m 1536M -nodefaults -no-reboot -nographic -serial stdio -nic none -kernel "$kernel" -initrd "$d/init.cpio.gz" -append 'console=ttyS0 quiet panic=-1' </dev/null > "$d/serial.log" 2>&1 || true
 cat "$d/serial.log"
 grep -q GUEST_TEST_PASSED "$d/serial.log"

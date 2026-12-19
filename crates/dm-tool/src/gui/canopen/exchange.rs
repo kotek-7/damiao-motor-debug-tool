@@ -134,7 +134,7 @@ pub(in crate::gui) fn execute<C: Channel>(
 mod tests {
     use super::*;
     use crate::{
-        gui::worker::{Command, Link, ResultEvent, Schedule, Transmit, Worker},
+        gui::worker::{Command, ResultEvent, Schedule, Transmit, Worker},
         simulator::Profile,
     };
     use can::Origin;
@@ -142,13 +142,18 @@ mod tests {
         Feedback, Setpoint,
         canopen::{AbortCode, Direction, Mapped, NmtCommand, NmtState, heartbeat},
     };
+    use dm_motor_sim::Loopback;
     use std::time::{Duration, Instant};
 
     fn node(id: u8) -> Node {
         Node::new(id).unwrap()
     }
     fn open() -> Worker {
-        let worker = Worker::open(Link::Simulator(Profile::Canopen));
+        let worker = Worker::open_channel(
+            Loopback::new(Profile::Canopen.build_bus()),
+            true,
+            Instant::now(),
+        );
         wait(&worker, |e| {
             matches!(e, ResultEvent::Connected).then_some(())
         });

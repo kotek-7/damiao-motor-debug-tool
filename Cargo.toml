@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/can", "crates/dm-motor", "crates/dm-tool"]
+members = ["crates/can", "crates/dm-motor", "crates/dm-motor-sim", "crates/dm-tool"]
 resolver = "3"
 
 [workspace.package]
@@ -11,6 +11,7 @@ license = "MIT"
 [workspace.dependencies]
 can = { path = "crates/can" }
 dm-motor = { path = "crates/dm-motor" }
+dm-motor-sim = { path = "crates/dm-motor-sim" }
 embedded-can = "0.4.1"
 socketcan = { version = "4.0", default-features = false }
 nix = { version = "0.31", features = ["poll", "process", "signal", "user"] }

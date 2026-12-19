@@ -2,19 +2,24 @@
 
 # アーキテクチャ
 
-3 クレート（`can`・`dm-motor`・`dm-tool`）の責務境界、チャネルごとの通信ワーカー所有権、リンク変更時の安全停止シーケンス、および状態機械ベースの保守設計を解説します。
+4 クレート（`can`・`dm-motor`・`dm-motor-sim`・`dm-tool`）の責務境界、チャネルごとの通信ワーカー所有権、リンク変更時の安全停止シーケンス、および状態機械ベースの保守設計を解説します。
 
 ---
 
 ## クレート構成と独立利用境界
 
-Cargo ワークスペースは 3 つのクレートで構成され、`[workspace.dependencies]` と単一の `Cargo.lock` を共有します。I/O 抽象化とモータープロトコルの純粋ロジックを GUI から分離することで、ライブラリ単体での再利用とオフライン単体試験を両立しています。
+Cargo ワークスペースは 4 つのクレートで構成され、`[workspace.dependencies]` と単一の `Cargo.lock` を共有します。I/O 抽象化・モータープロトコル・模擬機器を GUI から分離することで、ライブラリ単体での再利用とオフライン単体試験を両立しています。
 
 ```mermaid
 flowchart LR
     UI["dm-tool GUI / CLI"] --> W["チャネルごとの通信ワーカー"]
+    UI -.->|"子プロセス (dm-tool simulate)"| SIMP["dm-tool simulate"]
     W --> M["dm-motor (Motor / maintenance / canopen)"]
     W --> C["can (SocketCAN 抽象化)"]
+    SIMP --> SIM["dm-motor-sim (Axis / SimulatedNode / Bus)"]
+    SIMP --> C
+    SIM --> M
+    SIM --> C
     M --> C
     C --> S["Linux SocketCAN"]
     UI -.->|"pkexec / sudo"| L["dm-tool link"]
@@ -26,7 +31,8 @@ flowchart LR
 |---|---|---|
 | **`can`** | リンク列挙・開閉、標準/拡張 ID、Classic（データ/RTR）と FD（BRS・受信 ESI）、期限付き送受信、ハードウェア/OS 受信時刻。接続ごとにリンク能力を照会し、期限超過・切断・OS エラー・能力不足を区別 | 任意の CAN 機器と 1 フレーム送受信。モーター知識・周期スレッド・OS リンク変更を不要とする |
 | **`dm-motor`** | I/O のない codec・機種別レジスタ・ID/応答照合。`Motor`（指令生成と受信解釈）、`Controller`（単一接続の送受信と期限待ち）、`canopen`（EDS・短縮/分割 SDO・NMT・PDO）、`maintenance`（V0 パラメータ・同定・校正・変調・掃引・FW 更新・従来機種別手順の状態機械と高調波解析） | 既存制御ループへ複数 `Motor` を組み込む、または `Controller` 単体で CLI / 制御プログラムを構築。GUI 依存なし |
-| **`dm-tool`** | GUI（eframe / egui）、通信ワーカー、10 万件 CAN アナライザー、Device manager、CLI サブコマンド、内蔵シミュレーター。アナライザーは生の `can` 型で他社 ID も記録 | 1 チャネルのソケット所有者は 1 ワーカー。GUI 内のモーター操作は `Motor` を使い、`Controller` 用の二重ソケットを作らない |
+| **`dm-motor-sim`** | 1 台分の仮想モーター（`Axis`、状態・V0 再構成器・保守応答）、CANopen ノード（`SimulatedNode`・同梱 EDS・Heartbeat 期限管理）、機器単位で登録・解除できる仮想バス（`Bus`）とオフライン試験用 `Loopback`。`can` と `dm-motor` のみに依存し、GUI・clap・SocketCAN ループに依存しない | 実機や `vcan` なしでモーター 1 台または複数台の応答を検証、あるいは任意の CAN トランスポートへ接続 |
+| **`dm-tool`** | GUI（eframe / egui）、通信ワーカー、10 万件 CAN アナライザー、Device manager、CLI サブコマンド、5 プリセット構築と `simulate` 実行ループ。アナライザーは生の `can` 型で他社 ID も記録 | 1 チャネルのソケット所有者は 1 ワーカー。GUI の Simulator も起動済み `vcan` 上の別プロセスへ通常の SocketCAN 経路で接続 |
 
 > [!NOTE]
 > Linux のインターフェース名は任意に変更されうるため、名前だけでドライバや FD/BRS 対応を推定しません。接続時にカーネルから取得したリンク能力に基づき Classic 専用または Classic/FD 混在ソケットを開き、条件未確認のリンクでは FD/BRS 送信を拒否します。

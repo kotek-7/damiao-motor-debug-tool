@@ -469,7 +469,7 @@ mod tests {
     fn an_invalid_eds_keeps_the_loaded_dictionary() {
         let dir = tempfile::tempdir().unwrap();
         let good = dir.path().join("node.eds");
-        std::fs::write(&good, crate::canopen_node::EDS).unwrap();
+        std::fs::write(&good, dm_motor_sim::EDS).unwrap();
         let bad = dir.path().join("broken.eds");
         std::fs::write(&bad, "[1000]\nParameterName=Device type\nAccessType=ro\n").unwrap();
         let mut panel = Panel {
@@ -494,10 +494,7 @@ mod tests {
     #[test]
     fn picking_an_entry_fills_the_sdo_form() {
         let mut panel = Panel::default();
-        panel.load(
-            Dictionary::parse(crate::canopen_node::EDS).unwrap(),
-            "x".into(),
-        );
+        panel.load(Dictionary::parse(dm_motor_sim::EDS).unwrap(), "x".into());
         panel.pick((0x6077, 0));
         assert_eq!(
             (panel.sdo.index.as_str(), panel.sdo.sub.as_str()),

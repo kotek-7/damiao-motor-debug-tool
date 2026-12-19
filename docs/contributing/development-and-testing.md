@@ -39,10 +39,12 @@ cargo build --locked --workspace --all-features
 export DM_VCAN_A=vcanA DM_VCAN_B=vcanB
 cargo test --locked -p can --test vcan -- --ignored --exact two_channel_round_trip
 cargo test --locked -p dm-tool --test vcan -- --ignored --exact separate_motor_process_and_isolated_reader
+cargo test --locked -p dm-tool --test vcan -- --ignored --exact independent_virtual_motors_add_stop_and_reconnect_on_vcan
 ```
 
 - **`two_channel_round_trip`**: 別プロセスが RTR 要求を受け、拡張 ID の 64 B FD+BRS フレームを返します。送信エコー・別プロセス応答・他方チャネルの無受信・Classic フレームを検査します。
-- **`separate_motor_process_and_isolated_reader`**: 模擬モーターの別プロセスを起動し、2 台読出、1 台の `I_BW` 変更と再読、他方の設定保持、誤 ID / RID / チャネルのタイムアウトを検査します。
+- **`separate_motor_process_and_isolated_reader`**: `dm-tool simulate`（既定 `shared` および `simulate-vcan` エイリアス）の別プロセスを起動し、準備完了通知、2 台読出、1 台の `I_BW` 変更と再読、他方の設定保持、誤 ID / RID / チャネルのタイムアウトを検査します。
+- **`independent_virtual_motors_add_stop_and_reconnect_on_vcan`**: 起動済みの専用 `vcan`（`DM_VCAN_A`）上で仮想モーター 1 台目へレジスタを書き込んだあと 2 台目を追加・停止し、停止した 2 台目の読出がタイムアウトすること、残った 1 台目が書込み済みの値を返し別クライアントからの再探索でも応答することを検査します。
 
 ### 2. QEMU ゲスト試験と Orca アクセシビリティ試験
 

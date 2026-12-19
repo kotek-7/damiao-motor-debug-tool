@@ -379,8 +379,7 @@ mod tests {
         use super::super::{App, Command, Source, wait};
         use crate::simulator::Profile;
         let mut app = App::new(Source::Simulation);
-        app.profile = Profile::V0;
-        app.connect();
+        app.connect_test(Profile::V0);
         wait(&mut app, |app| app.connected());
         app.only_mut().submit(Command::Discover);
         wait(&mut app, |app| app.target().is_some());

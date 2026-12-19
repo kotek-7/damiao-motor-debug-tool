@@ -1428,8 +1428,7 @@ mod tests {
 
     fn connect(profile: Profile) -> (App, Motor) {
         let mut app = App::new(Source::Simulation);
-        app.profile = profile;
-        app.connect();
+        app.connect_test(profile);
         wait(&mut app, |app| app.connected());
         app.only_mut().submit(Command::Discover);
         wait(&mut app, |app| app.target().is_some());

@@ -33,7 +33,7 @@
 | **設定・プリセット** | 従来 39 レジスタの一括読出・書込後の再読照合・不揮発保存、公式 DMTool 互換 TXT プリセット入出力、V0 キー指定パラメータの読み書き・保存・初期化 |
 | **保守・周波数掃引・解析** | パラメータ同定、エンコーダ校正・出力軸テーブル検査・変調、従来機種別手順（F12/6012・H6215 等）、V0 周波数掃引（ボーデ線図・余裕計算・CSV）、品質/高調波解析、FW 更新 |
 | **CAN ツール・CANopen** | Device manager でのリンク管理と両相ビットタイミング計算・適用、10 万件履歴の CAN アナライザー（HW/OS 時刻・CSV/XLSX）、自動加算付き Raw CAN キュー、EDS/SDO/NMT/PDO 対応の CANopen |
-| **CLI・アクセシビリティ** | CAN 未接続で動作するフレーム復号・プレビュー CLI、内蔵シミュレーターと仮想 CAN 模擬モーター、キーボード完結操作とスクリーンリーダー（AT-SPI / Orca）対応 |
+| **CLI・アクセシビリティ** | CAN 未接続で動作するフレーム復号・プレビュー CLI、仮想 CAN（`vcan`）上の模擬モータープリセット、キーボード完結操作とスクリーンリーダー（AT-SPI / Orca）対応 |
 
 ---
 
@@ -71,13 +71,18 @@ Cargo からのビルド、`.tar.gz` 展開、チェックサム検証、更新�
 
 ## クイックスタート
 
-### 1. 実機なしで試す（内蔵シミュレーター）
+### 1. 実機なしで試す（仮想 CAN 上の Simulator）
+
+Linux の仮想 CAN リンク（`vcan0`）を作成してから GUI を起動します（GUI 内の **Device manager** からも作成できます）。
 
 ```sh
+sudo dm-tool link add-vcan vcan0
 dm-tool gui
 ```
 
-画面左上の接続先で **Simulator** を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、変換基板やモーターがなくても運転・設定・波形・保守・CANopen をすぐ体験できます。
+1. 画面左上の接続先で **Simulator** を選び、起動済みの `vcan0` とプリセットを選びます。
+2. <kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、GUI が `dm-tool simulate` を別プロセスで起動して通常の SocketCAN 接続を開きます。実機がなくても運転・設定・波形・保守・CANopen を試せます。
+3. 同じ `vcan0` を別端末の CLI（例: `dm-tool discover vcan0`、`dm-tool read vcan0 01 00 0E`）から同時に観測できます。
 
 ### 2. 実機モーターへ接続する
 
@@ -85,7 +90,7 @@ dm-tool gui
 2. 画面左上でリンク（例: `can0`）を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。
 3. 見つかったモーター（`ESC · Master` と判定された通信方式・FW 版）を選び、運転や設定を行います。
 
-仮想 CAN（`vcan0`）を使った別プロセス模擬や初回接続の詳しい手順は **[Getting Started](docs/guide/getting-started.md)** にまとめています。
+仮想 CAN（`vcan0`）を使った模擬モーターの運用や初回接続の詳しい手順は **[Getting Started](docs/guide/getting-started.md)** にまとめています。
 
 ### 3. 手元のログをオフライン復号する
 
@@ -105,7 +110,7 @@ ESC 011 state 1 position 291 velocity 1110 torque 1929 (raw) MOS 42 °C winding 
 | ドキュメント | 内容 |
 |---|---|
 | **[インストール](docs/guide/installation.md)** | Ubuntu / Fedora / mise / Cargo / tar.gz の導入・更新・削除と動作要件 |
-| **[Getting Started](docs/guide/getting-started.md)** | 内蔵シミュレーター・仮想 CAN（`vcan`）・実機初回接続までのステップ |
+| **[Getting Started](docs/guide/getting-started.md)** | 仮想 CAN（`vcan`）上のシミュレーター・外部クライアント観測・実機初回接続までのステップ |
 | **[運転・波形・設定](docs/guide/drive-and-registers.md)** | 7 モード運転、波形計測・CSV、従来 39 レジスタ、V0 パラメータ、TXT プリセット |
 | **[保守・周波数掃引・FW 更新](docs/guide/maintenance-and-sweep.md)** | 同定、校正、出力軸検査、変調、従来機種別手順、周波数掃引、高調波解析、FW 更新 |
 | **[CAN ツール・CANopen・CLI](docs/guide/can-tools-and-canopen.md)** | Device manager、ビットタイミング、複数チャネル・再接続、アナライザー、送信キュー、CANopen、CLI |
@@ -115,7 +120,7 @@ ESC 011 state 1 position 291 velocity 1110 torque 1929 (raw) MOS 42 °C winding 
 
 | ドキュメント | 内容 |
 |---|---|
-| **[アーキテクチャ](docs/contributing/architecture.md)** | 3 クレート構成（`can` / `dm-motor` / `dm-tool`）、ワーカー所有権、安全停止と状態機械設計 |
+| **[アーキテクチャ](docs/contributing/architecture.md)** | 4 クレート構成（`can` / `dm-motor` / `dm-motor-sim` / `dm-tool`）、ワーカー所有権、安全停止と状態機械設計 |
 | **[開発とテスト](docs/contributing/development-and-testing.md)** | 開発環境、単体・vcan・QEMU・Orca・配布パッケージ試験、波形 CSV 形式仕様 |
 | **[CAN 通信仕様](docs/protocol/can-protocol.md)** | 探索・方式自動判定、従来 CAN、V0 論理フレームとコマンド一覧、従来特殊手順、CANopen |
 | **[V0 フィールド辞書](docs/protocol/v0-fields.md)** | V0 ペイロード詳細（結果コード・機器情報・校正/同定・掃引・パラメータ・未確定境界） |

@@ -2,13 +2,13 @@
 
 # Getting Started
 
-内蔵シミュレーターや仮想 CAN（`vcan`）を使った安全な初回体験から、実機 CAN 変換基板への初回接続とモーター探索までの流れを解説します。
+仮想 CAN（`vcan`）上のシミュレーターを使った安全な初回体験から、外部クライアントでの同時観測、実機 CAN 変換基板への初回接続とモーター探索までの流れを解説します。
 
 ```mermaid
 flowchart LR
     A["起動 (dm-tool gui)"] --> B{"接続先の選択"}
-    B -->|"実機なしですぐ試す"| C["Simulator を選択"]
-    B -->|"仮想リンクで試す"| D["vcan0 作成 + dm-tool simulate"]
+    B -->|"実機なしで試す"| C["vcan0 作成 + Simulator でプリセット起動"]
+    B -->|"外部起動済み vcan へ接続"| D["dm-tool simulate 起動済み vcan0 を選択"]
     B -->|"実機を使う"| E["Device manager でリンク起動"]
     C --> F["Connect -> Discover"]
     D --> F
@@ -19,42 +19,56 @@ flowchart LR
 
 ---
 
-## 1. 内蔵シミュレーターで試す
+## 1. 仮想 CAN（`vcan`）上の Simulator で試す
 
-変換基板も管理者権限も不要で、アプリ起動直後から全画面の操作感を試せます。
+実機モーターや CAN 変換基板がなくても、Linux の仮想 CAN インターフェース（`vcan`）を用意すれば全画面の操作感を試せます。GUI の **Simulator** は選んだプリセットを別プロセス（`dm-tool simulate`）として起動し、通常の SocketCAN 接続で通信します。
 
 > [!TIP]
-> 実機をつなぐ前に、まず内蔵シミュレーターで画面遷移やキーボード操作を確認しておくと安心です。
-
-1. アプリメニューまたは端末から `dm-tool gui` を起動します。
-2. 画面左上の接続先ドロップダウンで **Simulator** を選び、試したい構成を選びます。
-3. <kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、模擬モーターが見つかり、設定の読出まで自動で完了します。
-
-| プロファイル | 内容 |
-|---|---|
-| **One DM3520** | FW 6620 の減速機付き DM3520（MIT モード・状態要求に無応答の挙動を再現） |
-| **Two motors, one master ID** | 応答 ID（Master ID）を共有する速度モードのモーター 2 台 |
-| **Two motors, separate master IDs** | 応答 ID が別々の速度モードのモーター 2 台 |
-| **One V0 motor** | V0 通信に対応したモーター 1 台（V0 パラメータ・同定・校正・変調・周波数掃引に対応） |
-| **Two CANopen nodes and a motor** | CANopen ノード 2・3（EDS 搭載）と速度モードのモーター 1 台 |
-
----
-
-## 2. 仮想 CAN（`vcan`）で別プロセス模擬を試す
-
-SocketCAN の実フレーム送受信や CLI 連携を実機なしで試したいときは、Linux カーネルの仮想 CAN インターフェース（`vcan`）と `dm-tool simulate` を使います。
+> 起動済みの `vcan` がまだない状態で **Simulator** を選ぶと、Device manager での作成手順と移動ボタンが表示されます。
 
 ### ステップ 1: `vcan0` を作成する
 
-GUI の **Device manager → Drivers → vcan** で `vcan0` を作成するか、端末で以下を実行します。
+GUI の **Device manager → Drivers → vcan** で `vcan0` を作成して起動するか、端末で以下を実行します。
 
 ```sh
 sudo dm-tool link add-vcan vcan0
 ```
 
-### ステップ 2: 模擬モーターを起動する
+### ステップ 2: Simulator からプリセットを起動して接続する
 
-別の端末で、任意のプロファイル（`shared` / `distinct` / `dm3520` / `canopen` / `v0`）を指定して起動します。
+1. アプリメニューまたは端末から `dm-tool gui` を起動します。
+2. 画面左上の接続先で **Simulator** を選び、起動済みの仮想リンク（例: `vcan0`）と試したいプリセットを選びます。
+3. <kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、模擬モーターが見つかり、設定の読出まで自動で完了します。
+
+| プロファイル | CLI 名 | 内容 |
+|---|---|---|
+| **One DM3520** | `dm3520` | FW 6620 の減速機付き DM3520（MIT モード・状態要求に無応答の挙動を再現） |
+| **Two motors, one master ID** | `shared` | 応答 ID（Master ID）を共有する速度モードのモーター 2 台 |
+| **Two motors, separate master IDs** | `distinct` | 応答 ID が別々の速度モードのモーター 2 台 |
+| **One V0 motor** | `v0` | V0 通信に対応したモーター 1 台（V0 パラメータ・同定・校正・変調・周波数掃引に対応） |
+| **Two CANopen nodes and a motor** | `canopen` | CANopen ノード 2・3（EDS 搭載）と速度モードのモーター 1 台 |
+
+- **切断と再接続**: <kbd>Disconnect</kbd> は GUI の通信だけを閉じ、仮想モーターは稼働を続けます。同じプリセットへ再接続すると変更済みのレジスタ値がそのまま保たれます。
+- **切替と終了**: 同じリンクで別のプリセットへ切り替えたとき、または GUI を終了したときは、GUI が起動したプリセットだけを終了します。外部から起動した模擬モーターや `vcan` リンク自体は停止しません。
+
+---
+
+## 2. 外部クライアントからの観測と CLI 起動
+
+仮想モーターは通常の `vcan` バス上で動作するため、GUI と別端末の CLI（あるいは `candump` 等の SocketCAN クライアント）から同じ機器を同時に観測・操作できます。
+
+### GUI で起動したプリセットを外部 CLI から観測する
+
+GUI で `vcan0` 上にプリセット（例: **Two motors, separate master IDs**）を起動した状態で、別端末から次を実行します。
+
+```sh
+dm-tool discover vcan0
+dm-tool read vcan0 01 02 0E
+```
+
+### CLI から先に模擬モーターを起動して GUI で接続する
+
+別の端末で、任意のプロファイル（`shared` / `distinct` / `dm3520` / `canopen` / `v0`、省略時は `shared`）を指定して起動します。
 
 ```sh
 dm-tool simulate vcan0 distinct
@@ -62,9 +76,7 @@ dm-tool simulate vcan0 distinct
 
 `Ready on vcan0` と表示されたら待機状態です（終了するときは `Ctrl+C`）。
 
-### ステップ 3: GUI または CLI から接続する
-
-- **GUI**: 左上の接続先で `vcan0` を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。
+- **GUI**: 左上の接続先で **Simulator** ではなく通常のインターフェース `vcan0` を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。既存の模擬機器をそのまま探索でき、重複起動しません。GUI を終了しても CLI 側の模擬機器は動き続けます。
 - **CLI**: `dm-tool discover vcan0` や `dm-tool read vcan0 01 02 0E` を実行できます。
 
 使い終わった仮想リンクは **Device manager** の <kbd>Delete</kbd> または `sudo dm-tool link delete-vcan vcan0` で削除できます。

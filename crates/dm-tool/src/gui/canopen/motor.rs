@@ -187,10 +187,10 @@ mod tests {
 
     #[test]
     fn commands_need_a_dictionary_that_declares_them() {
-        let bundled = Dictionary::parse(crate::canopen_node::EDS).unwrap();
+        let bundled = Dictionary::parse(dm_motor_sim::EDS).unwrap();
         assert!(supported(Some(&bundled)));
         assert!(!supported(None));
-        let read_only = crate::canopen_node::EDS.replace(
+        let read_only = dm_motor_sim::EDS.replace(
             "[2002sub1]\nParameterName=Command\nObjectType=0x7\nDataType=0x0007\nAccessType=rw",
             "[2002sub1]\nParameterName=Command\nObjectType=0x7\nDataType=0x0007\nAccessType=ro",
         );
