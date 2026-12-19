@@ -2,7 +2,7 @@
 
 変換基板やモーターがなくても、仮想リンクと付属の模擬モーターで操作を試せます。
 
-GUIの **Device manager → Create virtual link** で `vcan0` を作ります。端末では次のコマンドで作れます。
+GUIの **Device manager → Drivers → vcan** で `vcan0` を作ります。端末では次のコマンドで作れます。
 
 ```sh
 sudo dm-tool link add-vcan vcan0
