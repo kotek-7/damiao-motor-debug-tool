@@ -10,8 +10,8 @@ Linux（SocketCAN）向けの DAMIAO モーター設定・運転・保守・CAN 
 @command@ gui
 ```
 
-1. **Device manager** でモーターと同じ速度を選び、<kbd>Start at</kbd> でリンクを起動します（起動済みリンクはそのまま使えます）。
-2. 画面左上でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します（実機なしで試す場合は **Simulator** を選択）。
+1. **Device manager** でモーターと同じ速度を選び、<kbd>Start at</kbd> でリンクを起動します（起動済みリンクはそのまま使えます）。実機なしで試す場合は **Device manager**（または `sudo @command@ link add-vcan vcan0`）で `vcan` リンクを作成します。
+2. 画面左上でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します（実機なしで試す場合は **Simulator** から起動済み `vcan` とプリセットを選択。別端末の CLI からも同じ `vcan` 上の機器を観測できます）。
 3. 見つかったモーターの下に、自動判定された通信方式（従来方式または V0）とファームウェア版が表示されます。
 
 複数リンクを同時に使うときは <kbd>＋</kbd> から追加接続できます。抜去や外部停止で切れたリンクが同一名・同一 USB 基板で戻ると自動で再接続しますが、安全のため運転と周期送信は再開しません。
