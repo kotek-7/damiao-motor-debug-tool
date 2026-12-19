@@ -30,7 +30,10 @@ jobs:
       - name: Exercise GUI and speech in a private display
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth orca speech-dispatcher-espeak-ng python3-gi gir1.2-atspi-2.0 libxkbcommon-x11-0 dbus-x11 x11-utils libgl1-mesa-dri
+          sudo apt-get install -y xvfb xauth orca speech-dispatcher-espeak-ng python3-gi gir1.2-atspi-2.0 libxkbcommon-x11-0 dbus-x11 x11-utils libgl1-mesa-dri "linux-modules-extra-$(uname -r)"
+          sudo modprobe vcan
+          sudo ip link add dev vcan0 type vcan
+          sudo ip link set up vcan0
           bash scripts/test-orca.sh
       - name: Exercise SocketCAN and disconnection in a guest
         run: |

@@ -37,7 +37,7 @@ for i in $(seq 1 50); do test -S "$XDG_RUNTIME_DIR/speechd.sock" && break; sleep
 /usr/bin/orca --debug-file "$b/orca.log" >"$b/orca.out" 2>&1 & oc=$!
 trap "kill $oc $sp 2>/dev/null || true" EXIT
 sleep 2
-/usr/bin/python3 "$DM_UI_DRIVER" >"$b/driver.log" 2>&1
+/usr/bin/python3 "$DM_UI_DRIVER" >"$b/driver.log" 2>&1 || { cat "$b/driver.log" >&2; exit 1; }
 sleep 1
 '
 
