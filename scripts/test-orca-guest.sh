@@ -136,9 +136,10 @@ if [[ -r /dev/kvm && -w /dev/kvm ]]; then
     accel=kvm
     cpu_args=(-cpu host)
 fi
+echo "QEMU accelerator: $accel"
 cpus=$(nproc)
 if (( cpus > 4 )); then cpus=4; fi
-timeout 1200 qemu-system-x86_64 \
+timeout 2400 qemu-system-x86_64 \
     -accel "$accel" "${cpu_args[@]}" -smp "$cpus" -m 2048M -nodefaults -no-reboot -nographic \
     -serial stdio -nic none \
     -virtfs local,path=/,mount_tag=host,security_model=none,readonly=on,multidevs=remap \
