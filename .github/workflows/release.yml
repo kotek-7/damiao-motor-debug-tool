@@ -56,9 +56,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
       - if: steps.prepare.outputs.pr != '' && steps.prepare.outputs.pr != 'null'
         env:
-          BRANCH: ${{ fromJSON(steps.prepare.outputs.pr).head_branch }}
+          PR: ${{ steps.prepare.outputs.pr }}
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run ci.yml --ref "$BRANCH"
+        run: gh workflow run ci.yml --ref "$(jq -r .head_branch <<< "$PR")"
 
   publish:
     needs: select
