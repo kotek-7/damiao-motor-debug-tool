@@ -1025,6 +1025,14 @@ impl App {
     }
     #[cfg(target_os = "linux")]
     fn manage_devices(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("CAN links");
+            if appearance::icon_button(ui, true, icon::ARROWS_CLOCKWISE, "Refresh CAN links")
+                .clicked()
+            {
+                self.refresh_devices();
+            }
+        });
         let idle = self.link_change.is_none();
         let requested = ui
             .add_enabled_ui(idle, |ui| self.manager.show(ui, &self.devices))

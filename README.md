@@ -86,7 +86,7 @@ dm-tool gui
 
 ### 2. 実機モーターへ接続する
 
-1. CAN 変換基板を接続し、**Device manager** タブでモーターと同じビットレートを選んで <kbd>Start at</kbd> を押します（起動済みのリンクはそのまま使えます）。
+1. CAN 変換基板を接続し、**Device manager → CAN links** でモーターと同じビットレートを選んで <kbd>Start at</kbd> を押します。SLCAN 基板は **Drivers → SLCAN** でポートと速度を選んで <kbd>Attach</kbd> を押します。起動済みのリンクはそのまま使えます。
 2. 画面左上でリンク（例: `can0`）を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。
 3. 見つかったモーター（`ESC · Master` と判定された通信方式・FW 版）を選び、運転や設定を行います。
 

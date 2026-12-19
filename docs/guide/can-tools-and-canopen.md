@@ -8,9 +8,9 @@ Device manager によるリンク設定と手動ビットタイミング、複�
 
 ## Device manager と手動ビットタイミング
 
-**Device manager** タブでは、システム上の SocketCAN リンク一覧、速度変更・起動・停止、SLCAN シリアル基板の割り当て、仮想 CAN（`vcan`）の作成・削除を行えます。
+**Device manager** タブでは、**CAN links** でリンクの状態を確認し、速度変更・起動・停止を行えます。**Drivers** では gs_usb のリンク確認、SLCAN のポート割り当て、vcan の作成ができます。
 
-<img src="../images/gui-devices.png" width="820" alt="Device manager タブで CAN リンク一覧、SLCAN 割り当て、仮想 CAN リンク作成を表示している画面">
+<img src="../images/gui-devices.png" width="820" alt="Device manager タブで CAN links と Drivers の vcan 作成欄を表示している画面">
 
 > [!WARNING]
 > **リンク変更時の自動安全停止**: 接続中のリンクに対して速度変更・タイミング適用・停止を実行すると、ツールは自動的にそのリンクの周期送信とキューを止め、モーターへ無効化指令を送って最大 0.5 秒応答を待ってから切断します。リンク設定はシステム全体で共有されるため、他のアプリケーションの通信にも影響します。

@@ -142,7 +142,15 @@ fn timing_text(timing: Timing, clock: u32) -> String {
     )
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Driver {
+    GsUsb,
+    Slcan,
+    Vcan,
+}
+
 pub(super) struct Manager {
+    driver: Driver,
     job: Option<Job>,
     rates: HashMap<String, Rates>,
     vcan: String,
@@ -153,6 +161,7 @@ pub(super) struct Manager {
 impl Default for Manager {
     fn default() -> Self {
         Self {
+            driver: Driver::GsUsb,
             job: None,
             rates: HashMap::new(),
             vcan: "vcan0".into(),
@@ -219,52 +228,89 @@ impl Manager {
             });
         }
         ui.add_enabled_ui(self.job.is_none(), |ui| {
-            ui.heading("CAN links");
             ui.label("Links are shared with every program on this computer.");
+            if devices.is_empty() {
+                ui.label("No CAN links");
+            }
             for device in devices {
                 ui.push_id(&device.name, |ui| {
                     appearance::group(ui, |ui| self.link(ui, device, &mut action));
                 });
             }
             ui.separator();
-            ui.heading("Attach SLCAN adapter");
-            let ports = device_manager::serial_ports();
-            if ports.is_empty() {
-                ui.label("No USB serial port");
-            } else {
-                if !ports.contains(&self.port) {
-                    self.port = ports[0].clone();
-                }
-                ui.horizontal_wrapped(|ui| {
-                    for port in &ports {
-                        ui.radio_value(&mut self.port, port.clone(), port);
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    name_edit(ui, "SLCAN link name", &mut self.slcan);
-                    rate_box(ui, "Bit rate", "slcan", &mut self.slcan_rate, &SLCAN_RATES);
-                    let named = !self.slcan.trim().is_empty();
-                    if appearance::button(ui, named, icon::PLUGS_CONNECTED, "Attach").clicked() {
-                        action = Some(Action::AttachSlcan {
-                            port: self.port.clone(),
-                            name: self.slcan.trim().into(),
-                            bitrate: self.slcan_rate,
-                        });
-                    }
-                });
-            }
-            ui.separator();
-            ui.heading("Create virtual link");
+            ui.heading("Drivers");
             ui.horizontal_wrapped(|ui| {
-                name_edit(ui, "Virtual link name", &mut self.vcan);
-                let name = self.vcan.trim();
-                let free = !name.is_empty() && devices.iter().all(|d| d.name != name);
-                if appearance::button(ui, free, icon::PLUS, "Create").clicked() {
-                    action = Some(Action::AddVcan { name: name.into() });
+                ui.selectable_value(&mut self.driver, Driver::GsUsb, "gs_usb");
+                ui.selectable_value(&mut self.driver, Driver::Slcan, "SLCAN");
+                ui.selectable_value(&mut self.driver, Driver::Vcan, "vcan");
+            });
+            appearance::group(ui, |ui| match self.driver {
+                Driver::GsUsb => {
+                    let mut links = devices
+                        .iter()
+                        .filter(|d| d.driver.as_deref() == Some("gs_usb"))
+                        .peekable();
+                    if links.peek().is_none() {
+                        ui.label(
+                            "No gs_usb links found. Connect the adapter and refresh CAN links.",
+                        );
+                    } else {
+                        for link in links {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(&link.name);
+                                if let Some(identity) = &link.identity {
+                                    ui.label(identity);
+                                }
+                            });
+                        }
+                    }
+                    ui.label(
+                        "Linux creates the link automatically. Set its bit rate in CAN links.",
+                    );
+                }
+                Driver::Slcan => self.slcan_setup(ui, &mut action),
+                Driver::Vcan => {
+                    ui.horizontal_wrapped(|ui| {
+                        name_edit(ui, "Virtual link name", &mut self.vcan);
+                        let name = self.vcan.trim();
+                        let free = !name.is_empty() && devices.iter().all(|d| d.name != name);
+                        if appearance::button(ui, free, icon::PLUS, "Create").clicked() {
+                            action = Some(Action::AddVcan { name: name.into() });
+                        }
+                    });
                 }
             });
         });
         action
+    }
+
+    fn slcan_setup(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        let ports = device_manager::serial_ports();
+        if ports.is_empty() {
+            ui.label("No USB serial ports found. Connect an SLCAN adapter.");
+        } else {
+            if !ports.contains(&self.port) {
+                self.port = ports[0].clone();
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Serial port");
+                for port in &ports {
+                    ui.radio_value(&mut self.port, port.clone(), port);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                name_edit(ui, "SLCAN link name", &mut self.slcan);
+                rate_box(ui, "Bit rate", "slcan", &mut self.slcan_rate, &SLCAN_RATES);
+                let named = !self.slcan.trim().is_empty();
+                if appearance::button(ui, named, icon::PLUGS_CONNECTED, "Attach").clicked() {
+                    *action = Some(Action::AttachSlcan {
+                        port: self.port.clone(),
+                        name: self.slcan.trim().into(),
+                        bitrate: self.slcan_rate,
+                    });
+                }
+            });
+        }
     }
 
     fn link(&mut self, ui: &mut egui::Ui, device: &Device, action: &mut Option<Action>) {
@@ -278,9 +324,13 @@ impl Manager {
             };
             ui.label(format!("{icon} {state}"));
             if device.virtual_can {
-                ui.label("virtual");
+                ui.label("vcan");
             } else {
-                ui.label(device.driver.as_deref().unwrap_or("unknown driver"));
+                ui.label(if device.attached_slcan {
+                    "SLCAN"
+                } else {
+                    device.driver.as_deref().unwrap_or("unknown driver")
+                });
                 let rate = |rate: Option<u32>| rate.map_or("unknown bit rate".into(), rate_text);
                 ui.label(rate(device.bitrate));
                 if device.data_bitrate.is_some() {

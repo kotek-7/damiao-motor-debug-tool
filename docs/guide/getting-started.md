@@ -28,7 +28,7 @@ flowchart LR
 
 ### ステップ 1: `vcan0` を作成する
 
-GUI の **Device manager** タブで `vcan0` を作成して起動するか、端末で以下を実行します。
+GUI の **Device manager → Drivers → vcan** で `vcan0` を作成して起動するか、端末で以下を実行します。
 
 ```sh
 sudo dm-tool link add-vcan vcan0
@@ -93,7 +93,7 @@ dm-tool simulate vcan0 distinct
 CAN 変換基板を PC へ接続し、**Device manager** タブを開きます。
 
 - **通常の SocketCAN 基板（gs_usb / peak_usb 等）**: リンク行でモーターと同じビットレート（既定は多くが 1000 kbps）を選び、<kbd>Start at</kbd> を押します。管理者権限の確認（`pkexec`）が表示されます。すでに起動済みのリンクはそのまま使えます。
-- **SLCAN シリアル基板**: **Attach SLCAN adapter** でシリアルポート・リンク名・速度を指定して割り当てます。
+- **SLCAN シリアル基板**: **Drivers → SLCAN** でシリアルポート・リンク名・速度を指定して割り当てます。
 
 端末から直接起動する場合は以下を実行します。
 
