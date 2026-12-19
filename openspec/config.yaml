@@ -4,7 +4,7 @@ context: |
   すべての OpenSpec 成果物（proposal、spec、design、tasks）は自然な日本語で記述する。
   ただし OpenSpec の検証ルールに従い、見出し（`## Purpose`、`## Requirements`、`### Requirement:`、`#### Scenario:`）および規範キーワード（`SHALL`、`MUST`、`WHEN`、`THEN`、`AND`）の形式を保つ。
   本プロジェクトの対象プラットフォームは Linux（SocketCAN）であり、Windows・UART 経路・変換基板 FW 更新・FW のクラウド取得は対象外とする。
-  CAN フレーム構造・V0 フィールド定義・ファームウェア版の根拠は `docs/can-protocol.md`、`docs/can-fields.md`、`docs/firmware-history.md` に従い、仕様に根拠のない推測を要件に含めない。
+  CAN フレーム構造・V0 フィールド定義・ファームウェア版の根拠は `docs/protocol/can-protocol.md`、`docs/protocol/v0-fields.md`、`docs/protocol/firmware-and-models.md` に従い、仕様に根拠のない推測を要件に含めない。
   安全性に関わる挙動（切断時の中断、周期送信中の保守抑止、確認コード、送信前検証、未確認の成功扱いを禁止すること）はシナリオとして明記する。
 
 rules:
@@ -25,4 +25,4 @@ operations:
       - 実装後は `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、`cargo test --locked --workspace --all-features` で検証する。
   archive:
     guidance:
-      - アーカイブ前に `openspec validate --all` が通ることと、`docs/design.md`・`docs/requirements.md`・`README.md` との整合を確認する。
+      - アーカイブ前に `openspec validate --all` が通ることと、`docs/contributing/architecture.md`・`docs/guide/compatibility.md`・`README.md` との整合を確認する。
