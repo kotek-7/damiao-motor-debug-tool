@@ -79,6 +79,155 @@ fn separate_motor_process_and_isolated_reader() {
         assert_eq!(read.stderr, b"CAN I/O deadline expired\n");
         assert!(read.stdout.is_empty());
     }
+    drop(peer);
+
+    // Verify the `simulate-vcan` alias also defaults to `shared` and emits Ready.
+    let mut alias_peer = Peer(
+        Command::new(bin)
+            .args(["simulate-vcan", &a])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut alias_ready = String::new();
+    BufReader::new(alias_peer.0.stdout.take().unwrap())
+        .read_line(&mut alias_ready)
+        .unwrap();
+    assert_eq!(alias_ready.trim(), format!("Ready on {a}"));
+    let read = Command::new(bin)
+        .args(["read", &a, "01", "2", "E"])
+        .output()
+        .unwrap();
+    assert!(read.status.success(), "{:?}", read.stderr);
+    assert_eq!(
+        String::from_utf8(read.stdout).unwrap(),
+        "sw_ver demo (64656D6F)\n"
+    );
+}
+
+#[test]
+#[ignore = "requires an existing dedicated UP vcan link"]
+fn independent_virtual_motors_add_stop_and_reconnect_on_vcan() {
+    use can::{Channel, Connection, Origin, TransportError};
+    use dm_motor::Mode;
+    use dm_motor_sim::{Axis, Bus, Device, DeviceId};
+    use std::{
+        sync::mpsc::{self, TryRecvError},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    enum Control {
+        Add(Device, mpsc::Sender<DeviceId>),
+        Remove(DeviceId, mpsc::Sender<bool>),
+        Stop,
+    }
+
+    let vcan = env::var("DM_VCAN_A").unwrap();
+    let bin = env!("CARGO_BIN_EXE_dm-tool");
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let link_name = vcan.clone();
+
+    let server = thread::spawn(move || {
+        let mut link = Connection::open_name(&link_name).unwrap();
+        let mut bus = Bus::new();
+        bus.add_motor(Axis::new(1, 2, Mode::Velocity));
+        ready_tx.send(()).unwrap();
+        loop {
+            loop {
+                match cmd_rx.try_recv() {
+                    Ok(Control::Add(device, reply)) => {
+                        let _ = reply.send(bus.add(device));
+                    }
+                    Ok(Control::Remove(id, reply)) => {
+                        let _ = reply.send(bus.remove(id).is_some());
+                    }
+                    Ok(Control::Stop) | Err(TryRecvError::Disconnected) => return,
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            let now = Instant::now();
+            bus.tick(now);
+            let deadline = now + Duration::from_millis(200);
+            while let Some((_, frame)) = bus.pop_outbound() {
+                link.send(&frame, deadline).unwrap();
+            }
+            let wait = Instant::now() + Duration::from_millis(20);
+            match link.receive(wait) {
+                Ok(rx) if rx.origin != Origin::OwnEcho => bus.deliver(&rx.frame),
+                Ok(_) | Err(TransportError::Timeout) => {}
+                Err(e) => panic!("vcan receive error: {e}"),
+            }
+        }
+    });
+
+    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // Write a non-default I_BW to motor 1 (ESC 01, Master 02).
+    let write = Command::new(bin)
+        .args(["write", &vcan, "01", "02", "18", "2000"])
+        .output()
+        .unwrap();
+    assert!(write.status.success(), "{:?}", write.stderr);
+    assert_eq!(write.stdout, b"I_BW 2000 (0000FA44)\n");
+
+    // Start motor 2 (ESC 11, Master 02) on the same vcan while motor 1 keeps running.
+    let (id_tx, id_rx) = mpsc::channel();
+    cmd_tx
+        .send(Control::Add(
+            Device::Motor(Box::new(Axis::new(17, 2, Mode::Velocity))),
+            id_tx,
+        ))
+        .unwrap();
+    let second_id = id_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let read1 = Command::new(bin)
+        .args(["read", &vcan, "01", "02", "18"])
+        .output()
+        .unwrap();
+    assert!(read1.status.success(), "{:?}", read1.stderr);
+    assert_eq!(read1.stdout, b"I_BW 2000 (0000FA44)\n");
+
+    let read2 = Command::new(bin)
+        .args(["read", &vcan, "11", "02", "18"])
+        .output()
+        .unwrap();
+    assert!(read2.status.success(), "{:?}", read2.stderr);
+    assert_eq!(read2.stdout, b"I_BW 1000 (00007A44)\n");
+
+    // Stop only motor 2; its reads must time out while motor 1 keeps its written value.
+    let (rm_tx, rm_rx) = mpsc::channel();
+    cmd_tx.send(Control::Remove(second_id, rm_tx)).unwrap();
+    assert!(rm_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+
+    let dead2 = Command::new(bin)
+        .args(["read", &vcan, "11", "02", "18"])
+        .output()
+        .unwrap();
+    assert!(!dead2.status.success());
+    assert_eq!(dead2.stderr, b"CAN I/O deadline expired\n");
+
+    let still1 = Command::new(bin)
+        .args(["read", &vcan, "01", "02", "18"])
+        .output()
+        .unwrap();
+    assert!(still1.status.success(), "{:?}", still1.stderr);
+    assert_eq!(still1.stdout, b"I_BW 2000 (0000FA44)\n");
+
+    // A fresh client reconnects via discover and still observes motor 1 with the written value.
+    let disc = Command::new(bin)
+        .args(["discover", &vcan])
+        .output()
+        .unwrap();
+    assert!(disc.status.success(), "{:?}", disc.stderr);
+    assert_eq!(
+        String::from_utf8(disc.stdout).unwrap(),
+        "ESC 001 Master 002\n"
+    );
+
+    cmd_tx.send(Control::Stop).unwrap();
+    server.join().unwrap();
 }
 
 #[test]

@@ -249,7 +249,7 @@ mod tests {
     use super::*;
 
     fn dictionary() -> Dictionary {
-        Dictionary::parse(crate::canopen_node::EDS).unwrap()
+        Dictionary::parse(dm_motor_sim::EDS).unwrap()
     }
 
     #[test]

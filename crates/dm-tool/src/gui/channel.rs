@@ -29,7 +29,7 @@ pub(super) struct Waiting {
 pub(super) struct Channel {
     pub id: u32,
     pub name: String,
-    link: Link,
+    link: Option<Link>,
     /// The USB device behind the link when it was opened.
     pub identity: Option<String>,
     pub worker: Option<Worker>,
@@ -65,8 +65,8 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    pub fn open(id: u32, name: String, link: Link, epoch: Instant) -> Self {
-        let mut channel = Self {
+    fn blank(id: u32, name: String, link: Option<Link>) -> Self {
+        Self {
             id,
             name,
             link,
@@ -95,19 +95,39 @@ impl Channel {
             counted_before: None,
             baseline: [0; 3],
             waiting: None,
-        };
+        }
+    }
+
+    pub fn open(id: u32, name: String, link: Link, epoch: Instant) -> Self {
+        let mut channel = Self::blank(id, name, Some(link));
         channel.start(epoch);
         channel
     }
 
+    #[cfg(test)]
+    pub fn open_channel<C: can::Channel + Send + 'static>(
+        id: u32,
+        name: String,
+        transport: C,
+        local_peers: bool,
+        epoch: Instant,
+    ) -> Self {
+        let mut channel = Self::blank(id, name, None);
+        channel.worker = Some(Worker::open_channel(transport, local_peers, epoch));
+        channel.status = "Connecting".into();
+        channel
+    }
+
     fn start(&mut self, epoch: Instant) {
-        self.worker = Some(Worker::open_at(self.link.clone(), epoch));
-        self.status = "Connecting".into();
+        if let Some(link) = self.link.clone() {
+            self.worker = Some(Worker::open_at(link, epoch));
+            self.status = "Connecting".into();
+        }
     }
 
     /// Open the returned link again. Nothing sent before is resumed.
     pub fn reopen(&mut self, index: u32, epoch: Instant) {
-        if let Link::Interface { index: old, .. } = &mut self.link {
+        if let Some(Link::Interface { index: old, .. }) = &mut self.link {
             *old = Some(index);
         }
         self.waiting = None;
@@ -117,7 +137,7 @@ impl Channel {
     }
 
     pub fn is_interface(&self) -> bool {
-        matches!(self.link, Link::Interface { .. })
+        self.link.is_some()
     }
 
     pub fn dropped(&self) -> usize {

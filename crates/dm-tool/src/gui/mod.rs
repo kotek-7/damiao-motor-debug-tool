@@ -12,6 +12,7 @@ mod queue;
 mod rate;
 mod reference;
 mod registers;
+mod sim_process;
 mod sweep;
 mod waveform;
 mod worker;
@@ -20,6 +21,7 @@ use appearance::icon;
 use channel::{Channel, Polled, Waiting};
 use dm_motor::{Action, Mode, Motor};
 use eframe::egui::{self, ScrollArea};
+use sim_process::SimulatorManager;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -165,6 +167,8 @@ struct App {
     confirm_maintenance: bool,
     source: Source,
     profile: Profile,
+    sim_vcan: Option<String>,
+    simulators: SimulatorManager,
     /// The link chooser is shown again while channels are connected.
     adding: bool,
     page: Page,
@@ -207,6 +211,8 @@ impl App {
             confirm_maintenance: true,
             source,
             profile: Profile::Dm3520,
+            sim_vcan: None,
+            simulators: SimulatorManager::new(),
             adding: false,
             page: Page::Registers,
             devices: vec![],
@@ -291,25 +297,71 @@ impl App {
                 {
                     self.source = Source::Interface(String::new());
                 }
+                self.sync_sim_vcan();
             }
             Err(e) => {
                 self.status = format!("Device listing failed: {e}");
                 self.devices.clear();
+                self.sim_vcan = None;
                 if matches!(self.source, Source::Interface(_)) {
                     self.source = Source::Interface(String::new());
                 }
             }
         }
     }
-    fn simulator_name(&self) -> String {
-        let taken = |name: &str| self.channels.iter().any(|c| c.name == name);
-        (1..)
-            .map(|n| match n {
-                1 => "simulator".to_owned(),
-                n => format!("simulator {n}"),
+    fn sync_sim_vcan(&mut self) {
+        let valid = self.sim_vcan.as_deref().is_some_and(|name| {
+            self.devices
+                .iter()
+                .any(|d| d.name == name && d.virtual_can && d.up)
+        });
+        if !valid {
+            self.sim_vcan = self
+                .devices
+                .iter()
+                .find(|d| d.virtual_can && d.up)
+                .map(|d| d.name.clone());
+        }
+    }
+    fn selected_sim_vcan(&self) -> Option<&Device> {
+        self.sim_vcan
+            .as_deref()
+            .and_then(|name| {
+                self.devices
+                    .iter()
+                    .find(|d| d.name == name && d.virtual_can && d.up)
             })
-            .find(|name| !taken(name))
-            .unwrap()
+            .or_else(|| self.devices.iter().find(|d| d.virtual_can && d.up))
+    }
+    fn can_connect(&self) -> bool {
+        match &self.source {
+            Source::Interface(name) => {
+                !name.trim().is_empty() && !self.channels.iter().any(|c| c.name == *name)
+            }
+            Source::Simulation => {
+                let Some(vcan) = self.selected_sim_vcan() else {
+                    return false;
+                };
+                let open = self.channels.iter().any(|c| c.name == vcan.name);
+                !open || self.simulators.tracked_profile(&vcan.name) != Some(self.profile)
+            }
+        }
+    }
+    fn open_channel(&mut self, mut channel: Channel) {
+        if let Some(panel) = self.canopen.take() {
+            channel.canopen = panel.reconnected();
+        }
+        if channel.is_interface()
+            && let Some(device) = self.devices.iter().find(|d| d.name == channel.name)
+        {
+            channel.bitrates = (device.bitrate, device.data_bitrate);
+            channel.identity = device.identity.clone();
+        }
+        let id = channel.id;
+        self.channels.push(channel);
+        self.focus = Some(id);
+        self.adding = false;
+        self.status.clear();
     }
     fn connect(&mut self) {
         if !self.source.ready() {
@@ -327,27 +379,43 @@ impl App {
                 };
                 (name.clone(), link)
             }
-            Source::Simulation => (self.simulator_name(), Link::Simulator(self.profile)),
+            Source::Simulation => {
+                self.sync_sim_vcan();
+                let Some((name, index)) =
+                    self.selected_sim_vcan().map(|d| (d.name.clone(), d.index))
+                else {
+                    self.status = "No running vcan link found. Create and start a vcan link in Device manager first.".into();
+                    return;
+                };
+                if let Some(existing_id) =
+                    self.channels.iter().find(|c| c.name == name).map(|c| c.id)
+                {
+                    if self.simulators.running_profile(&name) == Some(self.profile) {
+                        return;
+                    }
+                    if let Some(c) = self.channels.iter_mut().find(|c| c.id == existing_id) {
+                        let _ = c.stop_all();
+                    }
+                    self.close(existing_id, "Switching simulator preset", true);
+                }
+                if let Err(err) = self.simulators.ensure(&name, self.profile) {
+                    self.status = format!("Simulator failed to start on {name}: {err}");
+                    return;
+                }
+                let link = Link::Interface {
+                    name: name.clone(),
+                    index: Some(index),
+                };
+                (name, link)
+            }
         };
         if self.channels.is_empty() {
             self.start_session();
         }
         let id = self.next_id;
         self.next_id += 1;
-        let mut channel = Channel::open(id, name, link, self.epoch);
-        if let Some(panel) = self.canopen.take() {
-            channel.canopen = panel.reconnected();
-        }
-        if channel.is_interface()
-            && let Some(device) = self.devices.iter().find(|d| d.name == channel.name)
-        {
-            channel.bitrates = (device.bitrate, device.data_bitrate);
-            channel.identity = device.identity.clone();
-        }
-        self.channels.push(channel);
-        self.focus = Some(id);
-        self.adding = false;
-        self.status.clear();
+        let channel = Channel::open(id, name, link, self.epoch);
+        self.open_channel(channel);
     }
     /// Keep the traffic of the previous session apart from the new one.
     fn start_session(&mut self) {
@@ -427,6 +495,7 @@ impl App {
         }
     }
     fn poll(&mut self) {
+        self.simulators.reap_exited();
         let mut ended = vec![];
         for c in &mut self.channels {
             match c.poll(&mut self.history) {
@@ -637,14 +706,35 @@ impl App {
         if self.channels.is_empty() || self.adding {
             ui.horizontal_wrapped(|ui| self.choose_source(ui));
             if self.source == Source::Simulation {
+                self.sync_sim_vcan();
+                let vcans: Vec<String> = self
+                    .devices
+                    .iter()
+                    .filter(|d| d.virtual_can && d.up)
+                    .map(|d| d.name.clone())
+                    .collect();
                 ui.horizontal_wrapped(|ui| {
-                    for (profile, label) in [
-                        (Profile::Dm3520, "One DM3520"),
-                        (Profile::Shared, "Two motors, one master ID"),
-                        (Profile::Distinct, "Two motors, separate master IDs"),
-                        (Profile::V0, "One V0 motor"),
-                        (Profile::Canopen, "Two CANopen nodes and a motor"),
-                    ] {
+                    if vcans.is_empty() {
+                        ui.label(
+                            "No running vcan link found. Create and start a vcan link in Device manager first.",
+                        );
+                        #[cfg(target_os = "linux")]
+                        if ui.button("Open Device manager").clicked() {
+                            self.page = Page::Devices;
+                            self.refresh_devices();
+                        }
+                    } else {
+                        ui.label("Virtual link:");
+                        for name in vcans {
+                            let selected = self.sim_vcan.as_deref() == Some(name.as_str());
+                            if ui.selectable_label(selected, &name).clicked() {
+                                self.sim_vcan = Some(name);
+                            }
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (profile, label) in Profile::ALL {
                         ui.radio_value(&mut self.profile, profile, label);
                     }
                 });
@@ -681,12 +771,12 @@ impl App {
         let simulation = self.source == Source::Simulation;
         if appearance::choice(ui, simulation, icon::MONITOR, "Simulator").clicked() {
             self.source = Source::Simulation;
+            self.sync_sim_vcan();
         }
         if appearance::icon_button(ui, true, icon::ARROWS_CLOCKWISE, "Refresh devices").clicked() {
             self.refresh_devices();
         }
-        let open = matches!(&self.source, Source::Interface(n) if self.channels.iter().any(|c| c.name == *n));
-        let ready = self.source.ready() && !open;
+        let ready = self.can_connect();
         if appearance::button(ui, ready, icon::PLUGS_CONNECTED, "Connect").clicked() {
             self.connect();
         }
@@ -1066,6 +1156,9 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.simulators.stop_all();
+    }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let preferences = Preferences {
             zoom: self.zoom,
@@ -1197,6 +1290,33 @@ fn save_new(
 
 #[cfg(test)]
 impl App {
+    fn test_channel_name(&self) -> String {
+        let taken = |name: &str| self.channels.iter().any(|c| c.name == name);
+        (1..)
+            .map(|n| match n {
+                1 => "simulator".to_owned(),
+                n => format!("simulator {n}"),
+            })
+            .find(|name| !taken(name))
+            .unwrap()
+    }
+    /// Open an offline test channel backed by an in-memory `dm_motor_sim::Loopback`.
+    fn connect_test(&mut self, profile: Profile) {
+        if self.channels.is_empty() {
+            self.start_session();
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let name = self.test_channel_name();
+        let channel = Channel::open_channel(
+            id,
+            name,
+            dm_motor_sim::Loopback::new(profile.build_bus()),
+            true,
+            self.epoch,
+        );
+        self.open_channel(channel);
+    }
     /// The channel of a test that opens one.
     fn only(&self) -> &Channel {
         &self.channels[0]
@@ -1231,7 +1351,7 @@ fn invalid_preferences_fall_back_to_display_defaults() {
     let mut app = App::new(Source::Simulation);
     app.zoom = 2.;
     app.waveform.visible = 500;
-    app.connect();
+    app.connect_test(Profile::Dm3520);
     assert_eq!((app.zoom, app.waveform.visible), (2., 500));
     let c = app.only();
     assert!(!c.streaming && !c.queue_active && c.selected.is_none());
@@ -1244,6 +1364,71 @@ fn normal_launch_waits_for_an_interface_and_simulation_is_opt_in() {
     app.connect();
     assert!(app.channels.is_empty());
     assert!(matches!(Source::from_arg(Some("vcanA".into())),Source::Interface(n) if n=="vcanA"));
+}
+
+#[cfg(test)]
+fn test_device(name: &str, index: u32, virtual_can: bool, up: bool) -> Device {
+    Device {
+        name: name.into(),
+        index,
+        up,
+        label: name.into(),
+        virtual_can,
+        driver: None,
+        bitrate: None,
+        data_bitrate: None,
+        fd_supported: None,
+        attached_slcan: false,
+        identity: None,
+        #[cfg(target_os = "linux")]
+        timing: None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn simulator_offers_all_five_presets_and_guides_when_vcan_is_missing_or_fails() {
+    let profiles: Vec<_> = Profile::ALL.iter().map(|(p, _)| *p).collect();
+    assert_eq!(
+        profiles,
+        [
+            Profile::Dm3520,
+            Profile::Shared,
+            Profile::Distinct,
+            Profile::V0,
+            Profile::Canopen,
+        ]
+    );
+
+    // Without an UP vcan (even if a physical link or DOWN vcan exists), Simulator refuses to start.
+    let mut app = App::new(Source::Simulation);
+    app.devices = vec![
+        test_device("can0", 1, false, true),
+        test_device("vcan0", 2, true, false),
+    ];
+    assert!(!app.can_connect());
+    app.connect();
+    assert!(app.channels.is_empty());
+    assert!(app.status.contains("vcan") && app.status.contains("Device manager"));
+
+    // Startup failure leaves no open channel and reports the reason.
+    let mut app = App::new(Source::Simulation);
+    app.devices = vec![test_device("vcan0", 2, true, true)];
+    app.simulators = SimulatorManager::with_spawner(Duration::from_secs(1), |_, _| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing binary",
+        ))
+    });
+    assert!(app.can_connect());
+    app.connect();
+    assert!(app.channels.is_empty());
+    assert!(
+        app.status.contains("Simulator failed to start on vcan0")
+            && app.status.contains("missing binary"),
+        "{}",
+        app.status
+    );
 }
 
 #[cfg(test)]
@@ -1264,6 +1449,15 @@ fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
 #[cfg(test)]
 fn discover(app: &mut App) -> u32 {
     app.connect();
+    discover_focused(app)
+}
+#[cfg(test)]
+fn discover_test(app: &mut App, profile: Profile) -> u32 {
+    app.connect_test(profile);
+    discover_focused(app)
+}
+#[cfg(test)]
+fn discover_focused(app: &mut App) -> u32 {
     let id = app.focus.unwrap();
     let channel = |app: &App| app.channels.iter().position(|c| c.id == id).unwrap();
     wait(app, |app| app.channels[channel(app)].connected);
@@ -1277,13 +1471,12 @@ fn discover(app: &mut App) -> u32 {
 #[test]
 fn reconnect_keeps_received_frames_and_never_restores_transmission() {
     let mut app = App::new(Source::Simulation);
-    app.profile = Profile::Shared;
-    discover(&mut app);
+    discover_test(&mut app, Profile::Shared);
     assert_eq!(app.only().candidates.len(), 2);
     app.close_only("Disconnected by operator");
     assert!(app.status.contains("motor state unknown"));
     assert!(app.history.latest_received().is_some());
-    app.connect();
+    app.connect_test(Profile::Shared);
     assert!(!app.only().streaming && !app.only().queue_active);
     assert_eq!(app.archives.len(), 1);
     let (channel, archive, _) = &app.archives[0];
@@ -1301,7 +1494,7 @@ fn reconnect_keeps_received_frames_and_never_restores_transmission() {
 #[test]
 fn discovery_reads_the_target_and_an_id_change_keeps_it_selected() {
     let mut app = App::new(Source::Simulation);
-    discover(&mut app);
+    discover_test(&mut app, Profile::Dm3520);
     let before = app.target().unwrap();
     assert!(app.only().panels[&before].limits().is_some());
     let write = dm_motor::RegisterWrite::parse(8, "5").unwrap();
@@ -1320,8 +1513,8 @@ fn discovery_reads_the_target_and_an_id_change_keeps_it_selected() {
 #[test]
 fn channels_keep_their_motors_and_survive_the_loss_of_another() {
     let mut app = App::new(Source::Simulation);
-    let a = discover(&mut app);
-    let b = discover(&mut app);
+    let a = discover_test(&mut app, Profile::Dm3520);
+    let b = discover_test(&mut app, Profile::Dm3520);
     assert_eq!(app.channels.len(), 2);
     let names: Vec<_> = app.channels.iter().map(|c| c.name.clone()).collect();
     assert_eq!(names, ["simulator", "simulator 2"]);
@@ -1381,7 +1574,7 @@ fn channels_keep_their_motors_and_survive_the_loss_of_another() {
 #[test]
 fn counts_are_unknown_until_the_link_opens_and_a_reset_keeps_the_history() {
     let mut app = App::new(Source::Simulation);
-    app.connect();
+    app.connect_test(Profile::Dm3520);
     assert_eq!(app.only().counts(), None);
     wait(&mut app, |app| app.only().connected);
     assert_eq!(app.only().counts(), Some([0; 3]));
@@ -1393,7 +1586,7 @@ fn counts_are_unknown_until_the_link_opens_and_a_reset_keeps_the_history() {
     assert_eq!(app.only().counts(), Some([0; 3]));
     assert_eq!(app.history.len(), records);
     app.close_only("Disconnected by operator");
-    app.connect();
+    app.connect_test(Profile::Dm3520);
     assert_eq!(app.only().counts(), None);
 }
 
@@ -1430,7 +1623,7 @@ fn a_lost_link_is_reopened_only_when_it_returns() {
 #[test]
 fn a_link_change_stops_the_motor_before_disconnecting() {
     let mut app = App::new(Source::Simulation);
-    discover(&mut app);
+    discover_test(&mut app, Profile::Dm3520);
     let motor = app.target().unwrap();
     app.only_mut().act(motor, Action::Enable);
     wait(&mut app, |app| {
@@ -1460,7 +1653,7 @@ fn a_link_change_stops_the_motor_before_disconnecting() {
 #[test]
 fn a_motor_that_stays_silent_is_reported_after_the_deadline() {
     let mut app = App::new(Source::Simulation);
-    discover(&mut app);
+    discover_test(&mut app, Profile::Dm3520);
     let silent = Motor {
         esc: can::StandardId::new(0x55).unwrap(),
         ..app.target().unwrap()
@@ -1550,4 +1743,103 @@ fn a_vcan_that_returns_is_reopened_without_transmission() {
     app.poll();
     let sent = app.only().worker.as_ref().unwrap().counters.snapshot()[0];
     assert_eq!(sent, 0, "the new connection sent frames on its own");
+}
+
+/// GUI Simulator launches a subprocess over vcan, preserves motor state across
+/// Disconnect/Reconnect, switches presets cleanly, and on exit stops only its
+/// own child while leaving an external peer answering.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires two dedicated UP vcan links and dm-tool on PATH"]
+fn gui_simulator_over_vcan_persists_state_switches_and_keeps_external_peer() {
+    use std::process::{Command as Process, Stdio};
+    let vcan_a = std::env::var("DM_VCAN_A").unwrap();
+    let vcan_b = std::env::var("DM_VCAN_B").unwrap();
+
+    // Start an external simulator on vcan_b before GUI touches anything.
+    let mut external = Process::new("dm-tool")
+        .args(["simulate", &vcan_b, "shared"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(external.stdout.take().unwrap()),
+        &mut ready,
+    )
+    .unwrap();
+    assert_eq!(ready.trim(), format!("Ready on {vcan_b}"));
+
+    let dm_tool_bin = std::path::PathBuf::from("dm-tool");
+    {
+        let mut app = App::new(Source::Simulation);
+        app.simulators = SimulatorManager::with_binary(dm_tool_bin);
+        app.refresh_devices();
+        app.sim_vcan = Some(vcan_a.clone());
+        app.profile = Profile::Distinct;
+
+        discover(&mut app);
+        let pid_distinct = app.simulators.pid(&vcan_a).unwrap();
+        assert_eq!(app.only().candidates.len(), 2);
+        let motor = app.target().unwrap();
+        wait(&mut app, |app| {
+            !app.only().busy && app.only().panels.contains_key(&motor)
+        });
+
+        // Write a register value and drive briefly, then Disconnect.
+        let write = dm_motor::RegisterWrite::parse(24, "2000").unwrap();
+        app.only_mut().submit(Command::Write(motor, vec![write]));
+        wait(&mut app, |app| !app.only().busy);
+        app.only_mut().act(motor, Action::Enable);
+        wait(&mut app, |app| {
+            app.only().enabled_since(motor, Duration::ZERO)
+        });
+        app.only_mut().act(motor, Action::Disable);
+        app.close_only("Disconnected by operator");
+
+        // Reconnect with the same preset: child is reused and written value persists.
+        discover(&mut app);
+        assert_eq!(app.simulators.pid(&vcan_a), Some(pid_distinct));
+        let motor = app.target().unwrap();
+        wait(&mut app, |app| {
+            !app.only().busy && app.only().panels.contains_key(&motor)
+        });
+        let read_ibw = Process::new("dm-tool")
+            .args(["read", &vcan_a, "01", "02", "18"])
+            .output()
+            .unwrap();
+        assert!(read_ibw.status.success());
+        assert_eq!(read_ibw.stdout, b"I_BW 2000 (0000FA44)\n");
+
+        // Switch preset on the same link while connected: stops old child and starts Dm3520.
+        app.profile = Profile::Dm3520;
+        discover(&mut app);
+        let pid_dm3520 = app.simulators.pid(&vcan_a).unwrap();
+        assert_ne!(pid_dm3520, pid_distinct);
+        assert_eq!(app.only().candidates.len(), 1);
+
+        // Connect to the externally launched peer on vcan_b as a normal interface (no duplicate spawn).
+        app.source = Source::Interface(vcan_b.clone());
+        let b_id = discover(&mut app);
+        let b_channel = app.channels.iter().find(|c| c.id == b_id).unwrap();
+        assert_eq!(b_channel.candidates.len(), 2);
+        assert!(app.simulators.pid(&vcan_b).is_none());
+    }
+
+    // After GUI exits (Drop), its vcan_a child is gone, while external vcan_b still answers.
+    let dead_a = Process::new("dm-tool")
+        .args(["read", &vcan_a, "01", "00", "0E"])
+        .output()
+        .unwrap();
+    assert!(!dead_a.status.success());
+
+    let alive_b = Process::new("dm-tool")
+        .args(["read", &vcan_b, "01", "02", "0E"])
+        .output()
+        .unwrap();
+    assert!(alive_b.status.success(), "{:?}", alive_b.stderr);
+    assert_eq!(alive_b.stdout, b"sw_ver demo (64656D6F)\n");
+
+    let _ = external.kill();
+    let _ = external.wait();
 }

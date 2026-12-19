@@ -1,7 +1,6 @@
 use super::canopen;
 use super::maintenance;
 use super::queue::{Action as QueueAction, Playback};
-use crate::simulator::{Profile, Simulator};
 use can::{Channel, Frame, Reception, TransportError};
 use dm_motor::maintenance::parameter::{Exchange, Operation, Outcome};
 use dm_motor::v0::Pair;
@@ -72,7 +71,6 @@ pub(super) struct Record {
 }
 #[derive(Clone)]
 pub(super) enum Link {
-    Simulator(Profile),
     Interface { name: String, index: Option<u32> },
 }
 /// Frames counted by the worker since it opened the link.
@@ -125,9 +123,44 @@ impl Worker {
         Self::open_at(link, Instant::now())
     }
 
+    /// Open a worker backed by an explicit channel (used by offline tests).
+    #[cfg(test)]
+    pub fn open_channel<C: Channel + Send + 'static>(
+        channel: C,
+        local_peers: bool,
+        started: Instant,
+    ) -> Self {
+        Self::spawn(started, move |control, log| {
+            run(channel, local_peers, control, log)
+        })
+    }
+
     /// Records are timed from `started`, so that workers opened at
     /// different times share one clock.
     pub fn open_at(link: Link, started: Instant) -> Self {
+        Self::spawn(started, move |control, log| match link {
+            #[cfg(target_os = "linux")]
+            Link::Interface { name, index } => {
+                let interface = can::interfaces()?
+                    .into_iter()
+                    .find(|i| i.name == name && index.is_none_or(|n| n == i.index))
+                    .ok_or(TransportError::Disconnected)?;
+                let bus = can::Connection::open(&interface)?;
+                run(bus, interface.virtual_can, control, log)
+            }
+            #[cfg(not(target_os = "linux"))]
+            Link::Interface { .. } => {
+                Err(TransportError::Unsupported("CAN interfaces require Linux"))
+            }
+        })
+    }
+
+    fn spawn<F>(started: Instant, runner: F) -> Self
+    where
+        F: FnOnce(Control<'_>, Box<dyn FnMut(Traffic) + '_>) -> Result<(), TransportError>
+            + Send
+            + 'static,
+    {
         let (commands, command_rx) = mpsc::sync_channel(1);
         let (transmit, transmit_rx) = mpsc::channel();
         let (tx, results) = mpsc::channel();
@@ -141,12 +174,12 @@ impl Worker {
         let counters = Arc::new(Counters::default());
         let count = Arc::clone(&counters);
         let thread = thread::spawn(move || {
-            let log = |traffic| {
+            let log: Box<dyn FnMut(Traffic) + '_> = Box::new(|traffic| {
                 let elapsed = started.elapsed();
                 if trace.try_send(Record { elapsed, traffic }).is_err() {
                     lost.fetch_add(1, Ordering::Relaxed);
                 }
-            };
+            });
             let control = Control {
                 commands: &command_rx,
                 transmit: &transmit_rx,
@@ -155,23 +188,7 @@ impl Worker {
                 cancel: &cancel,
                 counters: &count,
             };
-            let result = match link {
-                Link::Simulator(profile) => run(Simulator::new(profile), true, control, log),
-                #[cfg(target_os = "linux")]
-                Link::Interface { name, index } => (|| {
-                    let interface = can::interfaces()?
-                        .into_iter()
-                        .find(|i| i.name == name && index.is_none_or(|n| n == i.index))
-                        .ok_or(TransportError::Disconnected)?;
-                    let bus = can::Connection::open(&interface)?;
-                    run(bus, interface.virtual_can, control, log)
-                })(),
-                #[cfg(not(target_os = "linux"))]
-                Link::Interface { .. } => {
-                    Err(TransportError::Unsupported("CAN interfaces require Linux"))
-                }
-            };
-            if let Err(e) = result {
+            if let Err(e) = runner(control, log) {
                 let _ = tx.send(ResultEvent::Closed(e.to_string()));
             }
         });
@@ -627,12 +644,16 @@ mod tests {
 
     #[test]
     fn drives_while_reading_registers() {
+        use crate::simulator::Profile;
+        use dm_motor_sim::Loopback;
         for (profile, motors) in [
             (Profile::Dm3520, 1),
             (Profile::Distinct, 2),
             (Profile::V0, 1),
         ] {
-            session(&Worker::open(Link::Simulator(profile)), motors);
+            let worker =
+                Worker::open_channel(Loopback::new(profile.build_bus()), true, Instant::now());
+            session(&worker, motors);
         }
     }
 

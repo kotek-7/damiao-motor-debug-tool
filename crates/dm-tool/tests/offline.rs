@@ -71,3 +71,26 @@ fn help_matches_the_installed_features_and_subcommand() {
     assert!(feedback.contains("ESC_ID:MASTER_ID"));
     assert!(!feedback.contains("queue"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn simulate_cli_keeps_default_profile_and_alias() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dm-tool"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let help = run(&["simulate", "--help"]);
+    assert!(help.contains("[default: shared]"));
+    for profile in ["shared", "distinct", "dm3520", "canopen", "v0"] {
+        assert!(
+            help.contains(profile),
+            "missing profile {profile} in {help}"
+        );
+    }
+    let alias_help = run(&["simulate-vcan", "--help"]);
+    assert!(alias_help.contains("[default: shared]"));
+}

@@ -11,6 +11,7 @@ clap = { version = "4.5", features = ["derive"] }
 hex = "0.4"
 can.workspace = true
 dm-motor.workspace = true
+dm-motor-sim.workspace = true
 eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
 egui_plot = { version = "0.39", optional = true }
 serde = { workspace = true, optional = true }

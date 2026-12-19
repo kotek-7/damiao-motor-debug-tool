@@ -1,0 +1,10 @@
+[package]
+name = "dm-motor-sim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+can.workspace = true
+dm-motor.workspace = true

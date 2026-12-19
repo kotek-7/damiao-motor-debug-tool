@@ -1,6 +1,4 @@
 //! Configuration and diagnostics of DAMIAO motors over CAN.
-#[cfg(any(target_os = "linux", feature = "gui"))]
-mod canopen_node;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod desktop;
 #[cfg(target_os = "linux")]
@@ -467,6 +465,46 @@ fn main() -> ExitCode {
         Err(err) => {
             eprintln!("{err}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simulate_defaults_to_shared_and_accepts_alias_and_profiles() {
+        let parsed = Cli::try_parse_from(["dm-tool", "simulate", "vcan0"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Simulate {
+                ref name,
+                profile: simulator::Profile::Shared
+            } if name == "vcan0"
+        ));
+
+        let alias = Cli::try_parse_from(["dm-tool", "simulate-vcan", "vcan1"]).unwrap();
+        assert!(matches!(
+            alias.command,
+            Command::Simulate {
+                ref name,
+                profile: simulator::Profile::Shared
+            } if name == "vcan1"
+        ));
+
+        for (arg, expected) in [
+            ("shared", simulator::Profile::Shared),
+            ("distinct", simulator::Profile::Distinct),
+            ("dm3520", simulator::Profile::Dm3520),
+            ("canopen", simulator::Profile::Canopen),
+            ("v0", simulator::Profile::V0),
+        ] {
+            let parsed = Cli::try_parse_from(["dm-tool", "simulate-vcan", "vcan0", arg]).unwrap();
+            assert!(matches!(
+                parsed.command,
+                Command::Simulate { profile, .. } if profile == expected
+            ));
         }
     }
 }

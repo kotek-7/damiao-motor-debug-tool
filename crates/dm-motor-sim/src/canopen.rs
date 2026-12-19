@@ -71,6 +71,10 @@ impl SimulatedNode {
         simulated
     }
 
+    pub fn node(&self) -> Node {
+        self.node
+    }
+
     fn load_defaults(&mut self, range: std::ops::RangeInclusive<u16>) {
         let dictionary = Dictionary::parse(EDS).expect("bundled EDS");
         for entry in dictionary.objects.iter().flat_map(|o| &o.entries) {
@@ -415,6 +419,11 @@ fn default_bytes(data_type: DataType, text: &str, node: Node) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Bus, Loopback};
+    use dm_motor::{
+        Controller,
+        canopen::{SDO_TIMEOUT, SdoError, Transfer, heartbeat},
+    };
 
     #[test]
     fn the_bundled_eds_resolves_node_specific_defaults() {
@@ -424,5 +433,42 @@ mod tests {
         assert_eq!(node.number(0x1a00, 1), 0x6041_0010);
         assert_eq!(node.values[&(0x2000, 2)].bytes, 0.1f32.to_le_bytes());
         assert_eq!(node.values[&(0x1021, 0)].bytes, EDS.as_bytes());
+    }
+
+    #[test]
+    fn serves_expedited_and_segmented_sdo_and_heartbeats_offline() {
+        let mut bus = Bus::new();
+        bus.add_canopen(SimulatedNode::new(2));
+        let mut controller = Controller::simulated(Loopback::new(bus));
+        let node = Node::new(2).unwrap();
+
+        let eds = controller
+            .sdo(Transfer::upload(node, 0x1021, 0), SDO_TIMEOUT, |_| {})
+            .unwrap();
+        assert_eq!(eds, EDS.as_bytes());
+
+        let label = b"independent virtual node".to_vec();
+        controller
+            .sdo(
+                Transfer::download(node, 0x2001, 0, label.clone()),
+                SDO_TIMEOUT,
+                |_| {},
+            )
+            .unwrap();
+        let read_back = controller
+            .sdo(Transfer::upload(node, 0x2001, 0), SDO_TIMEOUT, |_| {})
+            .unwrap();
+        assert_eq!(read_back, label);
+
+        assert_eq!(
+            controller
+                .sdo(Transfer::upload(node, 0x3000, 0), SDO_TIMEOUT, |_| {})
+                .unwrap_err(),
+            SdoError::Aborted(NO_OBJECT)
+        );
+
+        let mut single = SimulatedNode::new(2);
+        let boot = single.tick(Instant::now()).unwrap();
+        assert_eq!(heartbeat(&boot), Some((node, NmtState::BootUp)));
     }
 }
