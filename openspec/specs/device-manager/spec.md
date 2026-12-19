@@ -8,7 +8,19 @@ Linux 環境における SocketCAN リンクの起動・停止・速度変更・
 
 ### Requirement: リンク一覧とドライバー別設定
 
-Device manager は、既存リンクの状態と操作を CAN links にまとめ、その下の Drivers で gs_usb・SLCAN・vcan を切り替える。gs_usb は Linux が作成したリンクと取得できた USB 識別情報を表示する。SLCAN はシリアルポートからの割り当て、vcan は名前を指定したリンク作成を提供する。
+Device manager は、既存リンクの状態と操作を CAN links にまとめ、その下の Drivers で gs_usb・SLCAN・vcan の管理画面を切り替えられるようにしなければならない（SHALL）。
+
+#### Scenario: gs_usb のリンクを確認する
+- **WHEN** Linux が gs_usb のリンクを作成した後、ユーザーが CAN links を更新して Drivers の gs_usb を選ぶ
+- **THEN** gs_usb の欄にリンク名と取得できた USB 識別情報が表示され、CAN links に同じリンクが表示される
+
+#### Scenario: シリアルポートを SLCAN に割り当てる
+- **WHEN** ユーザーが Drivers の SLCAN でシリアルポート・リンク名・速度を指定し、Attach が成功する
+- **THEN** CAN links に指定した名前のリンクが起動状態で表示される
+
+#### Scenario: 仮想リンクを作成する
+- **WHEN** ユーザーが Drivers の vcan で未使用のリンク名を指定し、Create が成功する
+- **THEN** CAN links に指定した名前の仮想リンクが起動状態で表示される
 
 ### Requirement: 一般ユーザー GUI と管理者権限コマンドの分離
 
