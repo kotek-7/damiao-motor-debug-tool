@@ -10,7 +10,7 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Encoder outputs of DMTool's bundled library (docs/can-protocol.md#単体照合用ベクトル).
+/// Encoder outputs of DMTool's bundled library (docs/protocol/can-protocol.md#単体照合用ベクトル).
 #[test]
 fn requests_match_the_reference_vectors() {
     let cases = [

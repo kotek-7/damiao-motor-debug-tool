@@ -1,5 +1,5 @@
 //! A motor firmware file and the header fields DMTool reads from it
-//! (docs/can-protocol.md#v0-の更新手順, docs/can-fields.md#0002-要求-24-b).
+//! (docs/protocol/can-protocol.md#v0-の更新手順, docs/protocol/v0-fields.md#0002-要求-24-b).
 use sha2::{Digest, Sha256};
 use std::fmt;
 

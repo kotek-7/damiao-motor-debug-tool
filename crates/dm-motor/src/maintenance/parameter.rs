@@ -1,4 +1,4 @@
-//! V0 parameters by key (docs/can-fields.md#パラメータと診断): 01/09 reads
+//! V0 parameters by key (docs/protocol/v0-fields.md#パラメータと診断): 01/09 reads
 //! one, 01/0A writes one, 01/0B saves all and 01/0E resets all. Operations
 //! run one after another; each waits 1000 ms for its reply.
 use super::{Command, Procedure, Status, Step, V0Link, detail};
@@ -551,7 +551,7 @@ mod tests {
         };
         assert_eq!(wait, WAIT);
         let bytes: Vec<u8> = frames.iter().flat_map(|f| f.data().to_vec()).collect();
-        // docs/can-protocol.md#単体照合用ベクトル
+        // docs/protocol/can-protocol.md#単体照合用ベクトル
         assert_eq!(
             bytes,
             [

@@ -5,8 +5,8 @@ VERSION=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.package
 assets=${1:-dist/assets/$VERSION}
 # Only these manuals belong in the binary distribution.
 rm -rf -- dist/stage/docs
-mkdir -p dist/stage/docs/images "$assets"
-cp docs/installation.md docs/vcan.md dist/stage/docs/
+mkdir -p dist/stage/docs/guide dist/stage/docs/images "$assets"
+cp docs/guide/installation.md docs/guide/getting-started.md dist/stage/docs/guide/
 # The archive runs in place. System packages put the executable on PATH.
 sed 's|@command@|./dm-tool|g' packaging/manual.md.in > dist/stage/README.md
 sed 's|@command@|dm-tool|g' packaging/manual.md.in > dist/stage/system-manual.md

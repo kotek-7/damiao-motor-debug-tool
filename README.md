@@ -1,24 +1,45 @@
 <div align="center">
 
-<img src="crates/dm-tool/assets/icon.svg" width="96" alt="">
+<img src="crates/dm-tool/assets/icon.svg" width="96" alt="DAMIAO Motor Debug Tool ロゴ">
 
 # DAMIAO Motor Debug Tool
 
-DAMIAOモーターの設定、運転、CANの解析を1つの画面で
+**Linux SocketCAN 向けの DAMIAO モーター設定・運転・保守・CAN 解析ツール**
 
-[![Release](https://img.shields.io/github/v/release/kotek-7/damiao-motor-debug-tool?label=release&color=4f7fc4)](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/kotek-7/damiao-motor-debug-tool/ci.yml?branch=main&label=CI)](https://github.com/kotek-7/damiao-motor-debug-tool/actions/workflows/ci.yml) [![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-a5c249?logo=linux&logoColor=white)](docs/installation.md) [![MIT](https://img.shields.io/github/license/kotek-7/damiao-motor-debug-tool?color=8795a1)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/kotek-7/damiao-motor-debug-tool?label=release&color=4f7fc4)](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/kotek-7/damiao-motor-debug-tool/ci.yml?branch=main&label=CI)](https://github.com/kotek-7/damiao-motor-debug-tool/actions/workflows/ci.yml)
+[![Linux SocketCAN](https://img.shields.io/badge/Linux-SocketCAN%20x86__64-a5c249?logo=linux&logoColor=white)](docs/guide/installation.md)
+[![License: MIT](https://img.shields.io/github/license/kotek-7/damiao-motor-debug-tool?color=8795a1)](LICENSE)
 
-[インストール](#インストール) · [使い方](#使い方) · [ログを復号する](#ログを復号する) · [資料](#資料)
+[主な機能](#主な機能) · [インストール](#インストール) · [クイックスタート](#クイックスタート) · [ドキュメント](#ドキュメント)
 
-<img src="docs/images/gui-waveforms.png" width="820" alt="位置速度モードで目標位置を切り替えたときの位置、速度、トルクの波形。左に指令値の入力欄が並ぶ">
+<br>
+
+<img src="docs/images/gui-waveforms.png" width="860" alt="位置速度モードで目標位置を切り替えたときの位置・速度・トルクの波形と指令パネルを表示する DAMIAO Motor Debug Tool のメイン画面">
 
 </div>
 
+> [!NOTE]
+> 本ツールは **Linux（SocketCAN）専用** です。Windows、UART 経路（シリアル端末・UART 経由の保守/更新）、変換基板（USB2FDCAN）自体の設定・FW 更新、および FW のクラウド検索・ダウンロードは対象外です。詳細は [公式 DMTool との機能対応表](docs/guide/compatibility.md) を参照してください。
+
+---
+
+## 主な機能
+
+| 領域 | できること |
+|---|---|
+| **探索・複数チャネル接続** | 複数の SocketCAN / SLCAN リンクを同時接続し、`0x00`–`0x7F` のモーターを探索。従来方式・V0 を自動判定し、リンク抜去後の自動再接続にも対応 |
+| **運転・波形解析** | MIT / Position–velocity / Velocity / PVT / CSP / CSV / CST の 7 モード運転、リアルタイム波形描画、2 点間の変化量・傾き計測、波形 CSV の保存と再表示 |
+| **設定・プリセット** | 従来 39 レジスタの一括読出・書込後の再読照合・不揮発保存、公式 DMTool 互換 TXT プリセット入出力、V0 キー指定パラメータの読み書き・保存・初期化 |
+| **保守・周波数掃引・解析** | パラメータ同定、エンコーダ校正・出力軸テーブル検査・変調、従来機種別手順（F12/6012・H6215 等）、V0 周波数掃引（ボーデ線図・余裕計算・CSV）、品質/高調波解析、FW 更新 |
+| **CAN ツール・CANopen** | Device manager でのリンク管理と両相ビットタイミング計算・適用、10 万件履歴の CAN アナライザー（HW/OS 時刻・CSV/XLSX）、自動加算付き Raw CAN キュー、EDS/SDO/NMT/PDO 対応の CANopen |
+| **CLI・アクセシビリティ** | CAN 未接続で動作するフレーム復号・プレビュー CLI、内蔵シミュレーターと仮想 CAN 模擬モーター、キーボード完結操作とスクリーンリーダー（AT-SPI / Orca）対応 |
+
+---
+
 ## インストール
 
-アプリのメニューに **DAMIAO Motor Debug Tool** が追加されます。
-
-**Ubuntu 24.04**
+Ubuntu 24.04 以降では APT リポジトリを登録して導入できます。インストール後、アプリメニューに **DAMIAO Motor Debug Tool** が追加されます。
 
 ```sh
 sudo curl -fsSLo /etc/apt/sources.list.d/dm-tool.sources https://kotek-7.github.io/damiao-motor-debug-tool/apt/dm-tool.sources
@@ -26,7 +47,7 @@ sudo apt update && sudo apt install dm-tool
 ```
 
 <details>
-<summary><b>Fedora 44</b></summary>
+<summary><b>Fedora 44（RPM）</b></summary>
 
 ```sh
 url=$(curl -fsSL https://api.github.com/repos/kotek-7/damiao-motor-debug-tool/releases/latest | grep -o 'https://[^"]*\.rpm')
@@ -36,7 +57,7 @@ curl -fLO "$url" && sudo dnf install "./${url##*/}"
 </details>
 
 <details>
-<summary><b>mise</b></summary>
+<summary><b>mise（GitHub リリース）</b></summary>
 
 ```sh
 mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz,postinstall=dm-tool desktop install]@latest'
@@ -44,148 +65,64 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 
 </details>
 
-[Cargo・tar.gz、チェックサムの照合、更新と削除](docs/installation.md)
+Cargo からのビルド、`.tar.gz` 展開、チェックサム検証、更新・アンインストール、動作要件の詳細は **[インストールガイド](docs/guide/installation.md)** を参照してください。
 
-## 使い方
+---
 
-メニューから起動するか、`dm-tool gui` を実行します。
+## クイックスタート
 
-1. 変換基板をつなぎ、**Device manager** でモーターと同じ速度を選んで <kbd>Start at</kbd> を押します。SLCANの基板は **Attach SLCAN adapter** で割り当てます。リンクがすでに起動していれば不要です。
-2. 画面の左上でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、見つかったモーターの設定が読み出されます。
+### 1. 実機なしで試す（内蔵シミュレーター）
 
-モーターは **ESC · Master** の組で表示されます。ESCはモーターのCAN ID、Masterは応答に使われるCAN IDです。その下には、モーターが応答した通信方式（従来方式またはV0）とファームウェアの版が出ます。
+```sh
+dm-tool gui
+```
 
-別のリンクも同時に使うときは <kbd>＋</kbd> から同じように接続します。リンクごとに送受信が独立し、モーターはリンク名を付けて `can1 · ESC 001 · Master 000` のように区別されます。操作の対象は、選んだモーターかリンク名のボタンで切り替えます。
+画面左上の接続先で **Simulator** を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、変換基板やモーターがなくても運転・設定・波形・保守・CANopen をすぐ体験できます。
 
-### リンクが切れたとき
+### 2. 実機モーターへ接続する
 
-基板を抜いたり、外部でリンクを止めたりすると、そのリンクの周期送信とキューは止まり、モーターの状態は分からないと表示されます。同じ名前のリンクが戻ると（USBの基板は同じ基板のときだけ）自動で接続し直します。運転や送信は再開しないので、<kbd>Discover</kbd> から操作し直してください。ほかのリンクの送受信は続きます。
+1. CAN 変換基板を接続し、**Device manager** タブでモーターと同じビットレートを選んで <kbd>Start at</kbd> を押します（起動済みのリンクはそのまま使えます）。
+2. 画面左上でリンク（例: `can0`）を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。
+3. 見つかったモーター（`ESC · Master` と判定された通信方式・FW 版）を選び、運転や設定を行います。
 
-### 動かして波形を見る
+仮想 CAN（`vcan0`）を使った別プロセス模擬や初回接続の詳しい手順は **[Getting Started](docs/guide/getting-started.md)** にまとめています。
 
-**Drive and waveforms** で指令値を決め、<kbd>Start periodic transmission</kbd> → <kbd>Enable</kbd> の順に押すとモーターが動きます。送信中に変えた値はすぐに反映されます。<kbd>Disable</kbd> で力が抜けます。
+### 3. 手元のログをオフライン復号する
 
-位置・速度・トルク・温度は、指令への応答から波形になります。点を選べばその時刻の値と元の受信データが、2点を選べば時間差・変化量・傾きが分かります。
-
-波形は **Waveform file** でCSVに保存し（2点を選んでいればその間だけ）、<kbd>Open waveform file</kbd> で開き直して同じように調べられます。開いた波形は橙色の線とファイル名で示され、<kbd>✕</kbd> で受信中の波形に戻ります。
-
-| モード | 指令 |
-|---|---|
-| MIT | 位置、速度、トルク、Kp、Kd |
-| Position–velocity / CSP | 位置、速度 |
-| Velocity / CSV | 速度 |
-| PVT | 位置、速度、電流の上限 |
-| CST | トルク |
-
-選べるモードはモーターの機種とファームウェアで決まります。モーターが切替を断ったモードは、次から選べなくなります。速度の単位は `rad/s` と `rpm` を切り替えられます。
-
-### 設定を変える
-
-<img src="docs/images/gui-registers.png" align="right" width="400" alt="設定の一覧。現在値の横に新しい値の入力欄が並ぶ">
-
-**Registers** で **New value** に値を入れ、<kbd>Write and verify</kbd> を押します。1項目ごとに応答と再読値を照合し、一致した項目だけを完了と数えます。失敗した項目は理由とともに先頭へ並びます。V0のモーターでは **V0 parameters** でキー番号の範囲（例 `0-15`）を指定して読み書き・再読照合・保存・初期化もできます。
-
-書き込んだ値は電源を切ると失われます。残すには、モーターを無効にして <kbd>Save to motor</kbd> を押します。
-
-**Preset file** では設定を公式DMToolと同じTXT形式で保存し、別のモーターの入力欄へ読み込めます。CAN IDと通信速度も読み込むときは **Load CAN IDs and bit rate** を選びます。
-
-<br clear="right">
-
-### フレームの形式を確かめる
-
-**Reference** には、選んだモードの指令のCAN IDとバイト配置、単位と範囲、フィードバックの配置と状態の意味、レジスタの型・範囲・読み書きの別が並びます。選択中のモーターがあれば、そのIDと読み出した上限値で示します。各行の先頭は <kbd>Tab</kbd> で移動でき、スクリーンリーダーは行全体を読み上げます。
-
-### 要求に応答は返ったか
-
-<img src="docs/images/gui-traffic.png" align="right" width="460" alt="送信要求、送信エコー、受信が時刻順に並ぶCAN通信の一覧">
-
-**CAN traffic** には送受信したフレームが時刻順に並びます。
-
-| 表示 | 意味 |
-|---|---|
-| `TX request` | 送信を要求した |
-| `TX echo` | リンクへ送り出された |
-| `RX` | 応答が届いた |
-
-`TX echo` の後に `RX` がなければ、相手が応答していません。リンク、IDや方向で絞り込み、CSVかExcelに保存できます。
-
-時刻はPCが受け取った時刻です。基板が受信時刻を付けるリンクでは **Device (s)** の列にその時刻が出て、**Order by device time** でリンクごとに受信順へ並べ替えられます。基板の時計はリンクごとに別なので、リンクをまたいでは比べられません。
-
-画面の下には、リンクごとの毎秒の送受信数とバスの使用率、送信・送信失敗・受信の件数、画面の更新回数が出ます。<kbd>↺</kbd> で件数を0から数え直しても、履歴と運転は変わりません。
-
-<br clear="right">
-
-### 速度を細かく決める
-
-**Device manager** の **Bit timing** に、ドライバが報告するクロックと、各値の範囲が出ます。速度とサンプル点を入れて <kbd>Enter</kbd> を押すか次の欄へ移ると、prescaler・各セグメント・SJWが計算されます。逆にセグメントを変えると速度とサンプル点が求まります。CAN FDではデータ相も同じように決めます。範囲外の値は理由を示し、適用しません。
-
-**Start with this timing instead of the bit rate** を選ぶと、<kbd>Start with this timing</kbd> でリンクを止めて設定し、起動し直します。ドライバが対応しない、権限がない、止めた後に設定できなかった、のどれかで失敗したときは、その理由とリンクの状態を示します。
-
-### 任意のフレームを送る
-
-**Raw CAN queue** に並べたフレームを、決めた間隔と回数で順に送ります。
-
-| 1巡ごとの変化 | 動き |
-|---|---|
-| **Increase ID each pass** | IDを指定の幅で増やし、終わりのIDを超えると元に戻る |
-| **Write pass number into data** | データの先頭に、0から始まる巡回数を下位バイトから書く |
-
-### CANopenのノードを操作する
-
-**CANopen** で **Node ID** を選び、EDSのパスを入れて <kbd>Load EDS</kbd> を押すと、オブジェクト辞書が並びます。ノードが0x1021にEDSを持っていれば <kbd>Read EDS from node</kbd> でも開けます。項目を選ぶと、SDOのindex、sub-index、型が入ります。
-
-| 画面 | できること |
-|---|---|
-| **SDO** | 型とバイト順を選んで読み書きする。5バイト以上は分割転送になる。<kbd>Read object</kbd> は選んだオブジェクトの全項目を読む |
-| **Network** | ハートビートとブートアップから各ノードのNMT状態が分かる。1台または全台（node ID 0）へNMT指令を送り、任意のCOB-IDとDLCのフレームも送れる |
-| **PDO mapping** | RPDO・TPDOの1～4に、辞書の項目をドラッグするか選んで <kbd>Add selected entry</kbd> で割り当てる。8バイトを超えると理由を示し、送信しない。<kbd>Apply to node</kbd> の後に読み直して順序と幅を照合する |
-| **Motor** | 公式DMToolと同じく0x2002へ有効・無効・ゼロ点保存・エラー解除と指令値を書く。EDSが0x2002のsub 1～7を書込可能と定義しているときに使える |
-
-ノードの中断はコードと意味で、1秒以内に応答がなければ中断を送ってタイムアウトとして示します。SDOの応答はCOB-IDで照合するので、同じリンクのモーターの応答とは混ざりません。
-
-### 同定・校正・周波数掃引・ファームウェアの書換
-
-**Maintenance** には、選んだモーターが応答した通信方式で使える操作だけが出ます。方式が決まらないモーターには何も行いません。周期送信中は保守操作を開始できません。モーターが回る操作は、既定で4桁の確認コードの入力を求めます（**Display** で切り替えられます）。
-
-| 操作 | V0 | 従来方式 | 結果 |
-|---|---|---|---|
-| <kbd>Identify</kbd> | ○ | 機種選択（F12／6012、H6215） | V0は相抵抗・インダクタンス・磁束・粘性係数など10項目。従来方式の対応機種は要求フレームを送信 |
-| <kbd>Identify then calibrate motor side</kbd> | ○ | — | 同定が成功したときだけ続けてモーター側を校正 |
-| <kbd>Calibrate motor side</kbd> / <kbd>Calibrate output shaft</kbd> | ○ | F12／6012、H6215 | 実行中の角度誤差と完了後の補正表をグラフで示し、RMS・Peak-to-Peak・THDと高調波スペクトルを計算 |
-| <kbd>Inspect output shaft table</kbd> / <kbd>Read motor table</kbd> | ○ | — | モーターを回さずに保存済みの補正表と係数を読み出して品質・高調波を解析 |
-| <kbd>Modulate motor side</kbd> / <kbd>Modulate output shaft</kbd> | ○ | — | エンコーダ変調を実行し、完了結果と詳細を表示 |
-| <kbd>Run frequency sweep</kbd> | ○ | — | 位置・電流・速度ループのボーデ線図（ゲイン・位相）、不採用点の理由別記号、−3 dB 帯域幅・余裕を表示し、CSVに保存 |
-| <kbd>Write firmware</kbd> | ○ | ○ | 書き換えた後に読み直した版 |
-
-同定・校正・変調・周波数掃引ではモーターが回ります。負荷を外してから始めてください。従来方式の通常・6216・3816はCANの校正・同定経路を持たないため、画面にUARTが必要である旨を示します。
-
-ファームウェアは **Firmware file** にパスを入れて <kbd>Open</kbd> を押すと、大きさとイメージの版、プロジェクト名が出ます。先頭に `DMKJ`／`JKMD` がなければ警告しますが、受け付けるかどうかはモーター側が決めます。書換は進捗を示し、終わると版を読み直します。V0のモーターはブートローダーへ切り替えてから書き、従来方式のモーターは8 KiBずつ送ります。
-
-<kbd>Cancel</kbd> や切断で止めたときは、成功とせず止まった段階を示します。書換を途中で止めたモーターは、ブートローダーだけが応答する状態になることがあります。もう一度書けば戻ります。
-
-## ログを復号する
-
-手元のログにある応答フレームは、CANにつながず1行で読めます。
+CAN インターフェースを開かず、取得済みの 8 バイト応答フレームを 1 行で復号できます。
 
 ```console
 $ dm-tool feedback 002 1101234567892A35 011:002
 ESC 011 state 1 position 291 velocity 1110 torque 1929 (raw) MOS 42 °C winding 53 °C
 ```
 
-引数は、受信したCAN ID、8バイトのデータ、モーターと応答のCAN IDの組です。データは次のように分かれます。
+---
 
-| `1` | `1` | `0123` | `456` | `789` | `2A` | `35` |
-|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| 状態 | IDの下位 | 位置 | 速度 | トルク | パワー素子 | 巻線 |
-| 1（有効） | 1 | 291 | 1110 | 1929 | **42 °C** | **53 °C** |
+## ドキュメント
 
-位置・速度・トルクはモーターごとの上限で換算する前の値です。
+### はじめる・使う
 
-## 資料
-
-| 知りたいこと | |
+| ドキュメント | 内容 |
 |---|---|
-| フレームの形式とレジスタ | [CAN通信仕様](docs/can-protocol.md) · [フィールド一覧](docs/can-fields.md) |
-| 使っているファームウェアの通信方式 | [ファームウェアの版とV0の対応](docs/firmware-history.md) |
-| 公式DMToolとの違い | [機能対応表](docs/requirements.md) |
-| ソースの構成とビルド・試験 | [設計](docs/design.md) · [開発環境](docs/offline-tests.md) |
+| **[インストール](docs/guide/installation.md)** | Ubuntu / Fedora / mise / Cargo / tar.gz の導入・更新・削除と動作要件 |
+| **[Getting Started](docs/guide/getting-started.md)** | 内蔵シミュレーター・仮想 CAN（`vcan`）・実機初回接続までのステップ |
+| **[運転・波形・設定](docs/guide/drive-and-registers.md)** | 7 モード運転、波形計測・CSV、従来 39 レジスタ、V0 パラメータ、TXT プリセット |
+| **[保守・周波数掃引・FW 更新](docs/guide/maintenance-and-sweep.md)** | 同定、校正、出力軸検査、変調、従来機種別手順、周波数掃引、高調波解析、FW 更新 |
+| **[CAN ツール・CANopen・CLI](docs/guide/can-tools-and-canopen.md)** | Device manager、ビットタイミング、複数チャネル・再接続、アナライザー、送信キュー、CANopen、CLI |
+| **[公式 DMTool との機能対応](docs/guide/compatibility.md)** | DMTool 2.2.4.0 との機能対応表および対象外範囲の一覧 |
+
+### 開発・プロトコル仕様
+
+| ドキュメント | 内容 |
+|---|---|
+| **[アーキテクチャ](docs/contributing/architecture.md)** | 3 クレート構成（`can` / `dm-motor` / `dm-tool`）、ワーカー所有権、安全停止と状態機械設計 |
+| **[開発とテスト](docs/contributing/development-and-testing.md)** | 開発環境、単体・vcan・QEMU・Orca・配布パッケージ試験、波形 CSV 形式仕様 |
+| **[CAN 通信仕様](docs/protocol/can-protocol.md)** | 探索・方式自動判定、従来 CAN、V0 論理フレームとコマンド一覧、従来特殊手順、CANopen |
+| **[V0 フィールド辞書](docs/protocol/v0-fields.md)** | V0 ペイロード詳細（結果コード・機器情報・校正/同定・掃引・パラメータ・未確定境界） |
+| **[FW 版と機種対応](docs/protocol/firmware-and-models.md)** | 機種別の対応範囲、機種選択分岐、イメージ形式、配布履歴 TSV の見方 |
+
+---
+
+## ライセンス
+
+[MIT License](LICENSE)（サードパーティ権利表示は GUI の **Display → About and licenses** またはリリース添付の `THIRD-PARTY.txt` から参照できます）

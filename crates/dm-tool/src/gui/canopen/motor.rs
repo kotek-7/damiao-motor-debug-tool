@@ -1,4 +1,4 @@
-//! DAMIAO motor commands over SDO as DMTool sends them (docs/can-protocol.md,
+//! DAMIAO motor commands over SDO as DMTool sends them (docs/protocol/can-protocol.md,
 //! CANopen): a command code to 0x2002 sub 1, and a mode with five values to
 //! sub 2–7.
 use super::Request;

@@ -1,5 +1,5 @@
-//! Frequency sweep over V0 (docs/can-protocol.md#コマンド一覧,
-//! docs/can-fields.md#周波数掃引): 01/05 starts the sweep, 01/06 polls its
+//! Frequency sweep over V0 (docs/protocol/can-protocol.md#コマンド一覧,
+//! docs/protocol/v0-fields.md#周波数掃引): 01/05 starts the sweep, 01/06 polls its
 //! status, and 01/07 collects each frequency point from 0 to count - 1.
 use super::{Command, Failure, Procedure, Status, Step, V0Link, Watch, detail, f32_at};
 use crate::v0::{self, Pair};
@@ -140,7 +140,7 @@ impl Config {
     }
 }
 
-/// Per-point classification in 01/07 P16 (docs/can-fields.md#0107-返信-17-b).
+/// Per-point classification in 01/07 P16 (docs/protocol/v0-fields.md#0107-返信-17-b).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PointStatus {
     /// Positive values (1..=127): valid point included in the curve.

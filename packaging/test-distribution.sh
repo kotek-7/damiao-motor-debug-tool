@@ -8,7 +8,9 @@ trap 'rm -rf "$work"' EXIT
 tar xf "$assets"/*.tar.gz --strip-components=1 -C "$work"
 bash packaging/check-notices.sh "$work/THIRD-PARTY.txt"
 grep -Fx "./dm-tool gui" "$work/README.md"
-test -f "$work/docs/vcan.md"
+test -f "$work/docs/guide/installation.md"
+test -f "$work/docs/guide/getting-started.md"
+test ! -e "$work/docs/contributing/architecture.md"
 test ! -e "$work/docs/design.md"
 (cd "$work" && ./dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C')
 bash packaging/test-menu.sh "$work/dm-tool"

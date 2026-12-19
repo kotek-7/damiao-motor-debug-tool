@@ -1,5 +1,5 @@
 //! Motor parameter identification over V0: 01/03 starts it and 01/04 reports
-//! its state and values (docs/can-fields.md#0104-返信-54-b).
+//! its state and values (docs/protocol/v0-fields.md#0104-返信-54-b).
 use super::{Command, Failure, Procedure, Status, Step, V0Link, Watch, detail, f32_at};
 use crate::v0::{self, Pair};
 use can::{Frame, StandardId};

@@ -1,4 +1,4 @@
-//! Messages of the V0 protocol (docs/can-protocol.md#新方式-v0). One logical
+//! Messages of the V0 protocol (docs/protocol/can-protocol.md#新方式-v0). One logical
 //! message carries one header and one CRC and is split into 8-byte frames.
 use can::{Frame, StandardId};
 use std::{
@@ -215,7 +215,7 @@ impl Reassembler {
 /// Command pair of the device information query.
 pub const DEVICE_INFO: (u8, u8) = (0x00, 0x01);
 
-/// Reply to 00/01 (docs/can-fields.md#0001-返信-44-b).
+/// Reply to 00/01 (docs/protocol/v0-fields.md#0001-返信-44-b).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub hardware: u32,

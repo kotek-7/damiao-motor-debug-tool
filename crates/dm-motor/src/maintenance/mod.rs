@@ -129,7 +129,7 @@ impl<C: Channel> Controller<C> {
 }
 
 /// V0 requests to one motor and the replies addressed to this host
-/// (docs/can-protocol.md#can-と論理メッセージの関係).
+/// (docs/protocol/can-protocol.md#can-と論理メッセージの関係).
 pub(crate) struct V0Link {
     replies: Vec<StandardId>,
     parser: Reassembler,
@@ -174,7 +174,7 @@ impl V0Link {
 pub type Command = (u8, u8);
 
 /// The result byte of calibration, identification and their status replies
-/// (docs/can-fields.md#結果と詳細エラー).
+/// (docs/protocol/v0-fields.md#結果と詳細エラー).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status(pub u8);
 

@@ -1,5 +1,5 @@
-//! Encoder modulation over V0 (docs/can-protocol.md#コマンド一覧,
-//! docs/can-fields.md#校正と同定): 01/0C starts modulation on the motor side
+//! Encoder modulation over V0 (docs/protocol/can-protocol.md#コマンド一覧,
+//! docs/protocol/v0-fields.md#校正と同定): 01/0C starts modulation on the motor side
 //! or output shaft and 01/0D polls its status until completion.
 use super::{Command, Failure, Procedure, Status, Step, V0Link, Watch, calibration::Axis, detail};
 use crate::v0::{self, Pair};

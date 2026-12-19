@@ -1,4 +1,4 @@
-//! Encoder calibration over V0 (docs/can-fields.md#校正と同定): 01/00 starts
+//! Encoder calibration over V0 (docs/protocol/v0-fields.md#校正と同定): 01/00 starts
 //! it, 01/02 reports progress, then 01/01 (motor side) or 01/08 (output
 //! shaft) returns the table in pages of up to 32 points.
 use super::{Command, Failure, Procedure, Status, Step, V0Link, Watch, detail, f32_at};

@@ -1,7 +1,7 @@
 //! Pure codecs for DAMIAO motor frames.
 use can::{Format, Frame, Id, StandardId};
 
-/// A single register read on the legacy CAN protocol (docs/can-protocol.md).
+/// A single register read on the legacy CAN protocol (docs/protocol/can-protocol.md).
 #[derive(Clone, Copy, Debug)]
 pub struct RegisterRead {
     pub esc: StandardId,

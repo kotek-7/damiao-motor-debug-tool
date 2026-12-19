@@ -17,10 +17,10 @@ contents:
     dst: /usr/share/dm-tool/README.md
   - src: dist/stage/THIRD-PARTY.txt
     dst: /usr/share/licenses/dm-tool/THIRD-PARTY.txt
-  - src: docs/installation.md
-    dst: /usr/share/dm-tool/docs/installation.md
-  - src: docs/vcan.md
-    dst: /usr/share/dm-tool/docs/vcan.md
+  - src: docs/guide/installation.md
+    dst: /usr/share/dm-tool/docs/guide/installation.md
+  - src: docs/guide/getting-started.md
+    dst: /usr/share/dm-tool/docs/guide/getting-started.md
   - src: docs/images/gui-waveforms.png
     dst: /usr/share/dm-tool/docs/images/gui-waveforms.png
   - src: crates/dm-tool/assets/damiao-motor-debug-tool.desktop

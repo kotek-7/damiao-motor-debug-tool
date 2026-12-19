@@ -1,5 +1,5 @@
 //! Per-motor protocol detection in DMTool's order
-//! (docs/can-protocol.md#探索とプロトコルの自動識別).
+//! (docs/protocol/can-protocol.md#探索とプロトコルの自動識別).
 use crate::v0::{self, DeviceInfo, Message, Pair, Reassembler};
 use crate::{Controller, Motor, ReadError, Traffic};
 use can::{Channel, Format, Id, StandardId, TransportError};

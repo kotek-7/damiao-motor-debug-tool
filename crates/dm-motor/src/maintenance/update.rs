@@ -1,4 +1,4 @@
-//! Motor firmware update over V0 (docs/can-protocol.md#v0-の更新手順).
+//! Motor firmware update over V0 (docs/protocol/can-protocol.md#v0-の更新手順).
 //!
 //! The application is moved to its bootloader with 00/02 → 00/07 → 00/01.
 //! In the bootloader 00/02 → 00/03 → 00/04 … → 00/05 → 00/06 write the image,

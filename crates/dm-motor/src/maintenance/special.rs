@@ -1,5 +1,5 @@
 //! Model-specific calibration and identification on the legacy protocol
-//! (docs/can-protocol.md#校正と補助コマンド, docs/firmware-history.md#dmtool-の機種選択と方式判定).
+//! (docs/protocol/can-protocol.md#校正と補助コマンド, docs/protocol/firmware-and-models.md#dmtool-の機種選択と方式判定).
 //!
 //! DMTool chooses these paths by the model the operator selects, after the
 //! protocol detection found no V0 reply. Only F12 / 6012 calibration reports

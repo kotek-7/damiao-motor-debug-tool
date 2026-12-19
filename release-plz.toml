@@ -22,5 +22,5 @@ git_release_name = "v{{ version }}"
 git_release_body = """
 {{ changelog }}
 
-[導入手順](https://github.com/kotek-7/damiao-motor-debug-tool/blob/v{{ version }}/docs/installation.md)
+[導入手順](https://github.com/kotek-7/damiao-motor-debug-tool/blob/v{{ version }}/docs/guide/installation.md)
 """

@@ -1,4 +1,4 @@
-//! Motor firmware update on the legacy protocol (docs/can-protocol.md#従来-can-更新).
+//! Motor firmware update on the legacy protocol (docs/protocol/can-protocol.md#従来-can-更新).
 //!
 //! 0x7FF asks the motor to enter its bootloader, which answers `Aupgrade` on
 //! 0x7FE. Blocks of up to 8192 B follow on the motor's ID; each is

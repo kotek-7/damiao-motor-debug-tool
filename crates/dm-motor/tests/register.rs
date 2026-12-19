@@ -9,7 +9,7 @@ fn read() -> RegisterRead {
     }
 }
 
-// docs/can-protocol.md, 設定と状態要求. The master ID is a test fixture.
+// docs/protocol/can-protocol.md, 設定と状態要求. The master ID is a test fixture.
 const REPLY: [u8; 8] = [0x11, 0, 0x33, 0x0e, b'6', b'6', b'1', b'6'];
 
 #[test]
