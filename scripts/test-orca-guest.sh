@@ -141,7 +141,7 @@ if (( cpus > 4 )); then cpus=4; fi
 timeout 1200 qemu-system-x86_64 \
     -accel "$accel" "${cpu_args[@]}" -smp "$cpus" -m 2048M -nodefaults -no-reboot -nographic \
     -serial stdio -nic none \
-    -virtfs local,path=/,mount_tag=host,security_model=none,readonly=on \
+    -virtfs local,path=/,mount_tag=host,security_model=none,readonly=on,multidevs=remap \
     -virtfs local,path="$d",mount_tag=stage,security_model=none,readonly=on \
     -kernel "$kernel" -initrd "$d/init.cpio.gz" \
     -append 'console=ttyS0 quiet panic=-1' \
