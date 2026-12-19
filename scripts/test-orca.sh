@@ -1,10 +1,15 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --offline --locked -p dm-tool --features gui
+if [[ -n "${DM_ORCA_BIN:-}" ]]; then
+    dm_bin="$DM_ORCA_BIN"
+else
+    cargo build --offline --locked -p dm-tool --features gui
+    dm_bin="${CARGO_TARGET_DIR:-target}/debug/dm-tool"
+fi
 base=$(mktemp -d)
 echo "Speech and test logs: $base"
-cp --reflink=auto "${CARGO_TARGET_DIR:-target}/debug/dm-tool" "$base/dm-tool"
+cp --reflink=auto "$dm_bin" "$base/dm-tool"
 export DM_UI_DRIVER="$PWD/scripts/test-orca.py"
 export WINIT_X11_SCALE_FACTOR=2
 export XDG_RUNTIME_DIR="$base/run" XDG_CONFIG_HOME="$base/config" XDG_CACHE_HOME="$base/cache" XDG_DATA_HOME="$base/data" XDG_STATE_HOME="$base/state"
@@ -37,7 +42,7 @@ for i in $(seq 1 50); do test -S "$XDG_RUNTIME_DIR/speechd.sock" && break; sleep
 /usr/bin/orca --debug-file "$b/orca.log" >"$b/orca.out" 2>&1 & oc=$!
 trap "kill $oc $sp 2>/dev/null || true" EXIT
 sleep 2
-/usr/bin/python3 "$DM_UI_DRIVER" >"$b/driver.log" 2>&1
+/usr/bin/python3 "$DM_UI_DRIVER" >"$b/driver.log" 2>&1 || { cat "$b/driver.log" >&2; exit 1; }
 sleep 1
 '
 

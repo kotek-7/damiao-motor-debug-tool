@@ -27,14 +27,14 @@ jobs:
         run: |
           target/debug/dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C'
 
-      - name: Exercise GUI and speech in a private display
+      - name: Exercise GUI, speech, and SocketCAN in a guest
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth orca speech-dispatcher-espeak-ng python3-gi gir1.2-atspi-2.0 libxkbcommon-x11-0 dbus-x11 x11-utils libgl1-mesa-dri
-          bash scripts/test-orca.sh
-      - name: Exercise SocketCAN and disconnection in a guest
-        run: |
-          sudo apt-get install -y qemu-system-x86 busybox-static can-utils cpio zstd
+          sudo apt-get install -y xvfb xauth orca speech-dispatcher-espeak-ng python3-gi gir1.2-atspi-2.0 libxkbcommon-x11-0 dbus-x11 x11-utils libgl1-mesa-dri qemu-system-x86 busybox-static can-utils cpio zstd
+          # ランナーユーザーは kvm グループに属さないため、ゲストを KVM で動かせるよう開放する。
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
           cd "$RUNNER_TEMP"
           kernel=$(apt-cache depends linux-image-generic | sed -n 's/.*Depends: linux-image-\([0-9].*generic\)$/\1/p' | head -1)
           test -n "$kernel"
@@ -44,6 +44,7 @@ jobs:
           VCAN_MODULES=$(find "$PWD/guest-kernel" -type d -name "$kernel" -print -quit)
           export VCAN_MODULES
           cd "$GITHUB_WORKSPACE"
+          bash scripts/test-orca-guest.sh
           bash scripts/test-vcan-guest.sh
   distribution:
     runs-on: ubuntu-24.04
