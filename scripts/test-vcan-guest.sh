@@ -55,7 +55,7 @@ run() {
  export DM_VCAN_A=vcanA DM_VCAN_B=vcanB
  run_exact /gui-test gui::empty_vcan_recovers_with_a_new_peer || return 1
  run_exact /gui-test gui::a_vcan_that_returns_is_reopened_without_transmission || return 1
- run_exact /gui-test gui::gui_simulator_over_vcan_persists_state_switches_and_keeps_external_peer || return 1
+ run_exact /gui-test gui::gui_virtual_motors_over_vcan_persist_switch_and_keep_external_peer || return 1
  run_exact /test two_channel_round_trip || return 1
  run_exact /tool-test queue_validates_before_send_and_preserves_order || return 1
  run_exact /tool-test raw_cli_submits_one_padded_frame || return 1

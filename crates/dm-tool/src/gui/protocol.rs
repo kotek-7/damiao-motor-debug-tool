@@ -140,13 +140,13 @@ mod tests {
     /// detection runs; the registers are read anyway.
     #[test]
     fn a_selected_motor_is_detected_once_and_then_read() {
-        use super::super::{App, Command, Source, wait};
+        use super::super::{App, Command, wait};
         use crate::simulator::Profile;
         for (profile, headline) in [
             (Profile::V0, "V0 protocol"),
             (Profile::Dm3520, "Legacy protocol"),
         ] {
-            let mut app = App::new(Source::Simulation);
+            let mut app = App::new(String::new());
             app.connect_test(profile);
             wait(&mut app, |app| app.connected());
             app.only_mut().submit(Command::Discover);

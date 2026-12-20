@@ -94,11 +94,6 @@ impl SimulatorManager {
         self.running.get(vcan).map(|entry| entry.profile)
     }
 
-    /// Return the tracked preset for `vcan` without mutating.
-    pub fn tracked_profile(&self, vcan: &str) -> Option<Profile> {
-        self.running.get(vcan).map(|entry| entry.profile)
-    }
-
     #[cfg(test)]
     pub fn pid(&mut self, vcan: &str) -> Option<u32> {
         self.reap_exited();
