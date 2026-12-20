@@ -39,22 +39,28 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mkdir -p /dev/pts /run && mount -t devpts devpts /dev/pts
 exec </dev/console >/dev/console 2>&1
+run_exact() {
+ "$1" --ignored --exact "$2" --nocapture > /tmp/exact.log 2>&1
+ status=$?
+ cat /tmp/exact.log
+ [ "$status" -eq 0 ] && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' /tmp/exact.log && return 0
+ echo "Expected one passing ignored test: $1 $2" >&2
+ return 1
+}
 run() {
  for mod in can can-raw can-dev vcan slcan; do insmod /$mod.ko || return 1; done
  for link in vcanA vcanB; do /bin/ip link add "$link" type vcan || return 1; done
  /bin/ip link set vcanA mtu 72 up && /bin/ip link set vcanB mtu 16 up || return 1
  /bin/ip -j -d link show type vcan
  export DM_VCAN_A=vcanA DM_VCAN_B=vcanB
- /gui-test --list | grep -q "gui::empty_vcan_recovers_with_a_new_peer: test" || return 1
- /gui-test --ignored --exact gui::empty_vcan_recovers_with_a_new_peer --nocapture || return 1
- /gui-test --ignored --exact gui::a_vcan_that_returns_is_reopened_without_transmission --nocapture || return 1
- /gui-test --ignored --exact gui::gui_simulator_over_vcan_persists_state_switches_and_keeps_external_peer --nocapture || return 1
- /test --ignored --exact two_channel_round_trip --nocapture || return 1
- /tool-test --ignored --exact queue_validates_before_send_and_preserves_order --nocapture || return 1
- /tool-test --ignored --exact raw_cli_submits_one_padded_frame --nocapture || return 1
- /tool-test --ignored --exact separate_motor_process_and_isolated_reader --nocapture || return 1
- /tool-test --ignored --exact independent_virtual_motors_add_stop_and_reconnect_on_vcan --nocapture || return 1
- /tool-test --ignored --exact links_are_created_attached_and_removed --nocapture || return 1
+ run_exact /gui-test gui::empty_vcan_recovers_with_a_new_peer || return 1
+ run_exact /gui-test gui::a_vcan_that_returns_is_reopened_without_transmission || return 1
+ run_exact /gui-test gui::gui_simulator_over_vcan_persists_state_switches_and_keeps_external_peer || return 1
+ run_exact /test two_channel_round_trip || return 1
+ run_exact /tool-test queue_validates_before_send_and_preserves_order || return 1
+ run_exact /tool-test raw_cli_submits_one_padded_frame || return 1
+ run_exact /tool-test independent_virtual_motors_add_stop_and_reconnect_on_vcan || return 1
+ run_exact /tool-test links_are_created_attached_and_removed || return 1
  echo 'std 42 classic 1 55' >/tmp/rows
  dm-tool queue vcanB /tmp/rows 12 200 >/tmp/run.log 2>&1 &
  queue=$!
@@ -78,9 +84,9 @@ run() {
  dm-tool simulate vcanA distinct >/tmp/peerA.log 2>&1 &
  peerA=$!
  for x in $(seq 1 30); do grep -q Ready /tmp/peerA.log && break; sleep .05; done
- /gui-test --ignored --exact gui::worker::tests::vcan_drives_while_reading_registers --nocapture || return 1
+ run_exact /gui-test gui::worker::tests::vcan_drives_while_reading_registers || return 1
  kill "$peerA"; wait "$peerA" || true
- /tool-test --ignored --exact separate_motor_process_and_isolated_reader --nocapture || return 1
+ run_exact /tool-test separate_motor_process_and_isolated_reader || return 1
  dm-tool link add-vcan vcan0 || return 1
  dm-tool simulate vcan0 distinct >/tmp/doc-sim.log 2>&1 &
  doc_sim=$!

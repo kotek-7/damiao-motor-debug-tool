@@ -223,7 +223,7 @@ mod tests {
 
     fn fake_ready_script(vcan: &str, _profile: Profile) -> std::io::Result<Child> {
         Command::new("sh")
-            .args(["-c", &format!("echo 'Ready on {vcan}'; sleep 30")])
+            .args(["-c", &format!("echo 'Ready on {vcan}'; exec sleep 30")])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -249,8 +249,8 @@ mod tests {
         });
 
         // External process that must never be touched by SimulatorManager.
-        let mut external = Command::new("sh")
-            .args(["-c", "sleep 30"])
+        let mut external = Command::new("sleep")
+            .arg("30")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -303,8 +303,8 @@ mod tests {
         let pid_slot = Arc::clone(&spawned_pid);
         let mut timing_out =
             SimulatorManager::with_spawner(Duration::from_millis(120), move |_, _| {
-                let child = Command::new("sh")
-                    .args(["-c", "sleep 30"])
+                let child = Command::new("sleep")
+                    .arg("30")
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
@@ -312,7 +312,12 @@ mod tests {
                 pid_slot.store(child.id() as usize, Ordering::SeqCst);
                 Ok(child)
             });
+        let start = std::time::Instant::now();
         let err = timing_out.ensure("vcan0", Profile::V0).unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "readiness timeout stalled"
+        );
         assert!(err.contains("timed out"), "{err}");
         assert!(timing_out.running_profile("vcan0").is_none());
         let pid = spawned_pid.load(Ordering::SeqCst) as u32;
