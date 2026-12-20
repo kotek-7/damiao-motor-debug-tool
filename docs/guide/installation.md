@@ -164,4 +164,4 @@ dm-tool gui
 
 ---
 
-次のステップ: **[Getting Started](getting-started.md)** で内蔵シミュレーターまたは実機へ接続してみましょう。
+次のステップ: **[Getting Started](getting-started.md)** でvcan 上の模擬モーターまたは実機へ接続してみましょう。
