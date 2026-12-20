@@ -44,8 +44,8 @@ jobs:
           VCAN_MODULES=$(find "$PWD/guest-kernel" -type d -name "$kernel" -print -quit)
           export VCAN_MODULES
           cd "$GITHUB_WORKSPACE"
-          bash scripts/test-orca-guest.sh
           bash scripts/test-vcan-guest.sh
+          bash scripts/test-orca-guest.sh
   distribution:
     runs-on: ubuntu-24.04
     steps:
