@@ -12,7 +12,7 @@ repo_url = "https://github.com/kotek-7/damiao-motor-debug-tool"
 
 [[package]]
 name = "dm-tool"
-changelog_include = ["can", "dm-motor"]
+changelog_include = ["can", "dm-motor", "dm-motor-sim"]
 changelog_path = "CHANGELOG.md"
 changelog_update = true
 git_tag_enable = true
@@ -24,3 +24,9 @@ git_release_body = """
 
 [導入手順](https://github.com/kotek-7/damiao-motor-debug-tool/blob/v{{ version }}/docs/guide/installation.md)
 """
+
+# dm-motor-sim は v0.7.0 より後に追加した。共通のタグ名だと v0.7.0 を自分のリリースと
+# みなしてそのツリーから探し、見つからずに失敗するため、専用のタグ名で初回扱いにする。
+[[package]]
+name = "dm-motor-sim"
+git_tag_name = "dm-motor-sim-v{{ version }}"
