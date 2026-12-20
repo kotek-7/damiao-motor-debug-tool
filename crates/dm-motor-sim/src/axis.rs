@@ -215,6 +215,7 @@ impl Axis {
             (6, physics::DEFAULT_MAX_SPD),
             (11, physics::DEFAULT_DAMP),
             (12, physics::DEFAULT_INERTIA),
+            (20, physics::DEFAULT_GEAR),
             (21, physics::DEFAULT_PMAX),
             (22, physics::DEFAULT_VMAX),
             (23, physics::DEFAULT_TMAX),
@@ -335,6 +336,7 @@ impl Axis {
             ki_asr: self.float_register(26),
             kp_apr: self.float_register(27),
             ki_apr: self.float_register(28),
+            gear: self.float_register(20),
         }
         .sanitized(self.float_register(5))
     }
@@ -1313,5 +1315,78 @@ mod tests {
             trq_after.abs() < 0.05,
             "mode switch must clear drive: {trq_after}"
         );
+    }
+
+    #[test]
+    fn geared_feedback_reports_motor_side_position_and_takes_motor_side_targets() {
+        use dm_motor::{Action, Feedback, Limits, Setpoint};
+        const GEAR: f32 = 19.2032;
+        let motor = Motor {
+            esc: StandardId::new(1).unwrap(),
+            master: StandardId::ZERO,
+        };
+        let limits = Limits::new(12.5, 200.0, physics::DEFAULT_TMAX, 500.0, 5.0);
+        let decode = |frame: &Frame| {
+            let fb = Feedback::decode(frame, &[motor]).unwrap();
+            let pos = (2.0 * f32::from(fb.position) / 65535.0 - 1.0) * limits.position;
+            let vel = (2.0 * f32::from(fb.velocity) / 4095.0 - 1.0) * limits.velocity;
+            (pos, vel)
+        };
+        let status = |axis: &mut Axis, mode: Mode| {
+            // DM3520 は状態要求に応答しないため、有効化フレームでフィードバックを得る。
+            let enable = motor.action(mode, Action::Enable).unwrap();
+            decode(&axis.receive_frame(&enable)[0])
+        };
+
+        // Velocity mode: the position advances Gr times the reported output velocity.
+        let mut axis = Axis::new(1, 0, Mode::Velocity)
+            .with_register(20, GEAR.to_le_bytes())
+            .with_register(22, 200f32.to_le_bytes());
+        let _ = status(&mut axis, Mode::Velocity);
+        let drive = motor
+            .command(Setpoint::Velocity { velocity: 2.0 }, limits)
+            .unwrap();
+        let _ = axis.receive_frame(&drive);
+        let mut t = Instant::now();
+        for _ in 0..30 {
+            t += Duration::from_millis(10);
+            axis.tick(t);
+        }
+        let (p1, _) = status(&mut axis, Mode::Velocity);
+        t += Duration::from_millis(20);
+        axis.tick(t);
+        let (p2, v2) = status(&mut axis, Mode::Velocity);
+        let mut dp = p2 - p1;
+        if dp < -limits.position {
+            dp += 2.0 * limits.position;
+        }
+        let rate = dp / 0.02;
+        assert!((v2 - 2.0).abs() < 0.3, "v={v2}");
+        assert!((rate - GEAR * v2).abs() < 3.0, "dp/dt={rate} v={v2}");
+
+        // MIT: the target position is a motor-side angle and the feedback converges on it.
+        let mut axis = dm3520_axis();
+        let _ = status(&mut axis, Mode::Mit);
+        let target = Setpoint::Mit {
+            position: 2.0,
+            velocity: 0.0,
+            kp: 10.0,
+            kd: 0.4,
+            torque: 0.0,
+        };
+        let _ = axis.receive_frame(&motor.command(target, limits).unwrap());
+        let mut t = Instant::now();
+        for _ in 0..100 {
+            t += Duration::from_millis(10);
+            axis.tick(t);
+        }
+        let (pos, vel) = status(&mut axis, Mode::Mit);
+        assert!((pos - 2.0).abs() < 0.05, "pos={pos}");
+        assert!(vel.abs() < 0.2, "vel={vel}");
+
+        // Set zero position resets the motor-side position.
+        let zero = motor.action(Mode::Mit, Action::SaveZero).unwrap();
+        let (pos_z, _) = decode(&axis.receive_frame(&zero)[0]);
+        assert!(pos_z.abs() < 0.01, "pos_z={pos_z}");
     }
 }

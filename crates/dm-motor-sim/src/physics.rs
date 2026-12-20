@@ -31,6 +31,8 @@ pub const DEFAULT_KI_ASR: f32 = 2.0;
 pub const DEFAULT_KP_APR: f32 = 8.0;
 /// Default position loop integral gain (RID 28 `KI_APR`).
 pub const DEFAULT_KI_APR: f32 = 0.0;
+/// Default gear ratio (RID 20 `Gr`) for a motor without a reduction stage.
+pub const DEFAULT_GEAR: f32 = 1.0;
 
 /// Maximum fixed substep for numerical integration (1 ms).
 const MAX_SUBSTEP_S: f32 = 0.001;
@@ -64,6 +66,8 @@ pub struct Params {
     pub ki_asr: f32,
     pub kp_apr: f32,
     pub ki_apr: f32,
+    /// Gear ratio `Gr`: motor-side angle advances `gear` times the output-shaft angle.
+    pub gear: f32,
 }
 
 impl Default for Params {
@@ -83,6 +87,7 @@ impl Default for Params {
             ki_asr: DEFAULT_KI_ASR,
             kp_apr: DEFAULT_KP_APR,
             ki_apr: DEFAULT_KI_APR,
+            gear: DEFAULT_GEAR,
         }
     }
 }
@@ -127,6 +132,7 @@ impl Params {
         self.ki_asr = non_negative(self.ki_asr, 0.0);
         self.kp_apr = non_negative(self.kp_apr, 0.0);
         self.ki_apr = non_negative(self.ki_apr, 0.0);
+        self.gear = positive(self.gear, DEFAULT_GEAR);
         self
     }
 }
@@ -160,7 +166,7 @@ pub enum Command {
     },
 }
 
-/// Wrap an output-shaft position continuously into `[-pmax, +pmax)`.
+/// Wrap a motor-side position continuously into `[-pmax, +pmax)`.
 pub fn wrap_position(pos: f32, pmax: f32) -> f32 {
     if !pos.is_finite() || !pmax.is_finite() || pmax <= 0.0 {
         return 0.0;
@@ -171,8 +177,12 @@ pub fn wrap_position(pos: f32, pmax: f32) -> f32 {
 }
 
 /// Physical and thermal state of one simulated motor shaft.
+///
+/// DAMIAO の実機に合わせ、位置はモーター側（減速前）の軸の角度で持ち、
+/// 速度・トルクは出力軸の値で持つ。位置の変化率は速度の `Gr` 倍になる。
 #[derive(Clone, Debug)]
 pub struct Physics {
+    /// Motor-side angle, wrapped into `[-PMAX, +PMAX)`.
     position: f32,
     velocity: f32,
     torque: f32,
@@ -248,7 +258,7 @@ impl Physics {
         self.pos_integral = 0.0;
     }
 
-    /// Reset output shaft position to zero (`0xFE` Set zero position).
+    /// Reset the motor-side position to zero (`0xFE` Set zero position).
     pub fn set_zero_position(&mut self) {
         self.position = 0.0;
         self.pos_integral = 0.0;
@@ -349,6 +359,7 @@ impl Physics {
                     self.vel_integral = 0.0;
                     self.pos_integral = 0.0;
 
+                    // 実機と同じく、フィードバックと同じ量（モーター側の位置・出力軸の速度）で計算する。
                     let err_p = p_ref - self.position;
                     // Evaluate semi-implicit damping first so high Kd stays unconditionally
                     // stable without false saturation on the explicit residual.
@@ -374,7 +385,7 @@ impl Physics {
         if !self.torque.is_finite() {
             self.torque = 0.0;
         }
-        self.position = wrap_position(self.position + self.velocity * dt, p.pmax);
+        self.position = wrap_position(self.position + p.gear * self.velocity * dt, p.pmax);
 
         // First-order thermal model driven by resistive loss proportional to torque².
         let power = self.torque * self.torque;
@@ -407,7 +418,9 @@ impl Physics {
             self.pos_integral = 0.0;
             return self.step_velocity_loop(0.0, torque_limit, dt, p);
         }
-        let err_p = p_ref - self.position;
+        // 目標はモーター側の角度だが、速度上限・ACC・DEC は出力軸の値なので
+        // 位置誤差を出力軸の角度に直してから位置ループと制動距離に使う。
+        let err_p = (p_ref - self.position) / p.gear;
         let v_pi_unsat = p.kp_apr * err_p + self.pos_integral;
         // Braking-distance envelope produces trapezoidal deceleration without overshoot.
         let v_brake = (2.0 * p.dec_mag * err_p.abs()).sqrt();
@@ -694,6 +707,7 @@ mod tests {
             ki_asr: -1.0,
             kp_apr: f32::NAN,
             ki_apr: -2.0,
+            gear: f32::NAN,
         }
         .sanitized(5.0);
         let mut safe = Physics::default();
@@ -708,5 +722,85 @@ mod tests {
         assert!(safe.position().is_finite());
         assert!(safe.velocity().is_finite());
         assert!(safe.torque().is_finite());
+    }
+
+    const DM3520_GEAR: f32 = 19.2032;
+
+    fn geared() -> Params {
+        Params {
+            gear: DM3520_GEAR,
+            ..Params::default()
+        }
+    }
+
+    #[test]
+    fn motor_side_position_advances_gear_times_output_velocity() {
+        let params = geared();
+        let mut phys = Physics::default();
+        phys.set_command(Command::Velocity { velocity: 0.5 });
+        advance_ms(&mut phys, 500, 10, true, &params);
+        let (p0, v0) = (phys.position(), phys.velocity());
+        phys.step(0.01, true, &params);
+        let rate = (phys.position() - p0) / 0.01;
+        assert!((rate - DM3520_GEAR * v0).abs() < 0.1, "rate={rate} v={v0}");
+
+        // Invalid Gr falls back to 1: the position rate matches the velocity.
+        for gear in [0.0, -3.0, f32::NAN] {
+            let params = Params {
+                gear,
+                ..Params::default()
+            }
+            .sanitized(DEFAULT_DEC);
+            let mut phys = Physics::default();
+            phys.set_command(Command::Velocity { velocity: 0.5 });
+            advance_ms(&mut phys, 500, 10, true, &params);
+            let (p0, v0) = (phys.position(), phys.velocity());
+            phys.step(0.01, true, &params);
+            let rate = (phys.position() - p0) / 0.01;
+            assert!((rate - v0).abs() < 0.01, "gear={gear} rate={rate} v={v0}");
+        }
+    }
+
+    #[test]
+    fn position_commands_target_the_motor_side_angle() {
+        let params = geared();
+        // MIT converges on the motor-side target; the output shaft turns 1/Gr of it.
+        let mut mit = Physics::default();
+        mit.set_command(Command::Mit {
+            position: 2.0,
+            velocity: 0.0,
+            kp: 10.0,
+            kd: 0.4,
+            torque: 0.0,
+        });
+        let mut output_angle = 0.0;
+        for _ in 0..1000 {
+            mit.step(0.001, true, &params);
+            output_angle += mit.velocity() * 0.001;
+        }
+        assert!(
+            (mit.position() - 2.0).abs() < 0.05,
+            "pos={}",
+            mit.position()
+        );
+        assert!(
+            (output_angle - 2.0 / DM3520_GEAR).abs() < 0.005,
+            "output={output_angle}"
+        );
+
+        // Position–velocity converges on the motor-side target within the output speed cap.
+        let mut pv = Physics::default();
+        pv.set_command(Command::PositionVelocity {
+            position: 10.0,
+            max_speed: 0.5,
+        });
+        let mut peak_v = 0.0f32;
+        for _ in 0..300 {
+            pv.step(0.01, true, &params);
+            peak_v = peak_v.max(pv.velocity().abs());
+        }
+        assert!(peak_v <= 0.55, "peak_v={peak_v}");
+        assert!((pv.position() - 10.0).abs() < 0.05, "pos={}", pv.position());
+        assert!(pv.velocity().abs() < 0.05);
     }
 }
