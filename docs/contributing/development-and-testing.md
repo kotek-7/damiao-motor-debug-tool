@@ -28,7 +28,7 @@ cargo build --locked --workspace --all-features
 |---|---|---|
 | **vcan 別プロセス試験** | 2 チャネル間の FD/BRS 往復・送信エコー・分離、模擬モーター別プロセスとの読書・タイムアウト | Linux、`iproute2`、専用 `vcan` 2 本 |
 | **QEMU ゲスト試験** | ゲスト内でのリンク切断・自動再接続、仮想リンク作成/削除、擬似端末での SLCAN 割当/送受信/解除 | QEMU、カーネル・モジュール（[ci.yml](../../.github/workflows/ci.yml) 参照） |
-| **Orca 読み上げ試験** | Xvfb + D-Bus 環境でキーボードのみによる全主要画面操作と AT-SPI / Orca 発話検証 | Xvfb、Orca、Speech Dispatcher、eSpeak NG、PyGObject |
+| **Orca 読み上げ試験（手動）** | Xvfb + D-Bus 環境でキーボードのみによる全主要画面操作と AT-SPI / Orca 発話検証 | Xvfb、D-Bus、Orca、Speech Dispatcher、eSpeak NG、PyGObject、専用 `vcan` または QEMU ゲスト |
 | **配布パッケージ検証** | `.deb` / `.rpm` / `.tar.gz` 生成、SHA-256 照合、Ubuntu / Fedora コンテナでの導入・GUI 起動・削除 | `cargo-dist`、`nfpm`、`cargo-about`、Docker |
 
 ### 1. 仮想 CAN（`vcan`）での別プロセス試験
@@ -48,11 +48,31 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact independent_virt
 
 ### 2. QEMU ゲスト試験と Orca アクセシビリティ試験
 
+通常の CI（`push` / `pull_request` および `orca_speech` 未指定の `workflow_dispatch`）は SocketCAN・切断/再接続・SLCAN のゲスト試験のみを実行します。Orca の読み上げを GitHub Actions 上で手動実行するには、**Actions → CI → Run workflow** で **Run the Orca screen reader speech test** にチェックを入れるか、リポジトリへの書き込み権限を持つアカウントで以下を実行します。
+
 ```sh
-# QEMU ゲスト内での SocketCAN・切断/再接続・SLCAN 試験
+gh workflow run ci.yml -f orca_speech=true
+# 特定ブランチを対象にする場合
+gh workflow run ci.yml --ref <branch> -f orca_speech=true
+```
+
+ローカルで QEMU ゲスト試験を実行する場合は、x86_64 Linux に QEMU（`qemu-system-x86`）、`busybox-static`、`iproute2`、`can-utils`、`cpio`、モジュール展開用の `zstd` / `xz`、`python3`、`binutils`（`strip`）を用意します。読み取り可能なカーネルイメージ（`VCAN_KERNEL`）と同一バージョンのモジュールディレクトリ（`VCAN_MODULES`）を指定します（Ubuntu のパッケージから展開する例は [ci.yml](../../.github/workflows/ci.yml)）。`/dev/kvm` への読み書き権限があれば KVM で高速実行されます。`scripts/test-orca-guest.sh` は 9p・overlayfs・仮想 CAN を使い、ホスト側の読み上げ用パッケージも参照します。
+
+```sh
+export VCAN_KERNEL="/path/to/boot/vmlinuz-$(uname -r)"
+export VCAN_MODULES="/lib/modules/$(uname -r)"
+cargo fetch --locked
+cargo build --locked --workspace --all-features
 bash scripts/test-vcan-guest.sh
 
-# Xvfb + Orca によるキーボード完結操作とスクリーンリーダー発話試験
+# 手動の読み上げ試験（専用の vcan0 はゲスト内に作成される）
+bash scripts/test-orca-guest.sh
+```
+
+ホスト側に起動済みの専用 `vcan` リンク（例: `sudo dm-tool link add-vcan vcan0`）と読み上げ用パッケージがある場合は、QEMU を使わずホスト上で直接実行することもできます（既存バイナリを使う場合は `DM_ORCA_BIN` で指定可）。
+
+```sh
+cargo fetch --locked
 bash scripts/test-orca.sh
 ```
 
@@ -66,7 +86,7 @@ bash scripts/test-orca.sh
 - CANopen の `0x1021` EDS 読出、TPDO1 の 8 B 超過抑止と適用後再読照合
 - 切断、Reference 表の行フォーカス移動と読み上げ音声の生成確認
 
-必要なパッケージ: `xvfb`, `xauth`, `x11-utils`（`xwininfo`）, `libxtst6`, `orca`, `speech-dispatcher`, `espeak-ng`, `python3-gi`, `gir1.2-atspi-2.0`
+Ubuntu で使う読み上げ用パッケージは `xvfb`、`xauth`、`x11-utils`（`xwininfo`）、`libxtst6`、`libxkbcommon-x11-0`、`libgl1-mesa-dri`、`dbus-daemon`（`dbus-run-session`。`dbus-x11` でも可）、`orca`、`speech-dispatcher-espeak-ng`、`python3-gi`、`gir1.2-atspi-2.0` です。
 
 </details>
 
