@@ -376,9 +376,9 @@ mod tests {
 
     #[test]
     fn the_worker_reads_keys_of_a_v0_motor() {
-        use super::super::{App, Command, Source, wait};
+        use super::super::{App, Command, wait};
         use crate::simulator::Profile;
-        let mut app = App::new(Source::Simulation);
+        let mut app = App::new(String::new());
         app.connect_test(Profile::V0);
         wait(&mut app, |app| app.connected());
         app.only_mut().submit(Command::Discover);

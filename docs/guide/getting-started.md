@@ -2,15 +2,15 @@
 
 # Getting Started
 
-仮想 CAN（`vcan`）上のシミュレーターを使った安全な初回体験から、外部クライアントでの同時観測、実機 CAN 変換基板への初回接続とモーター探索までの流れを解説します。
+仮想 CAN（`vcan`）上の模擬モーターを使った安全な初回体験から、外部クライアントでの同時観測、実機 CAN 変換基板への初回接続とモーター探索までの流れを解説します。
 
 ```mermaid
 flowchart LR
     A["起動 (dm-tool gui)"] --> B{"接続先の選択"}
-    B -->|"実機なしで試す"| C["vcan0 作成 + Simulator でプリセット起動"]
-    B -->|"外部起動済み vcan へ接続"| D["dm-tool simulate 起動済み vcan0 を選択"]
-    B -->|"実機を使う"| E["Device manager でリンク起動"]
-    C --> F["Connect -> Discover"]
+    B -->|"実機なしで試す"| C["vcan0 作成 -> Connect -> 模擬モーター起動"]
+    B -->|"外部起動済み vcan へ接続"| D["dm-tool simulate 起動済み vcan0 に Connect"]
+    B -->|"実機を使う"| E["Device manager でリンク起動 -> Connect"]
+    C --> F["Discover"]
     D --> F
     E --> F
     F --> G["プロトコル自動判定 (従来 / V0)"]
@@ -19,12 +19,9 @@ flowchart LR
 
 ---
 
-## 1. 仮想 CAN（`vcan`）上の Simulator で試す
+## 1. 仮想 CAN（`vcan`）上の模擬モーターで試す
 
-実機モーターや CAN 変換基板がなくても、Linux の仮想 CAN インターフェース（`vcan`）を用意すれば全画面の操作感を試せます。GUI の **Simulator** は選んだプリセットを別プロセス（`dm-tool simulate`）として起動し、通常の SocketCAN 接続で通信します。
-
-> [!TIP]
-> 起動済みの `vcan` がまだない状態で **Simulator** を選ぶと、Device manager での作成手順と移動ボタンが表示されます。
+実機モーターや CAN 変換基板がなくても、Linux の仮想 CAN インターフェース（`vcan`）を用意すれば全画面の操作感を試せます。操作の順番は実機と同じです。`vcan0` を起動して接続し、モーターの電源を入れる代わりに模擬モーターを起動してから探索します。GUI は選んだプリセットを別プロセス（`dm-tool simulate`）として起動し、通常の SocketCAN 接続で通信します。
 
 ### ステップ 1: `vcan0` を作成する
 
@@ -34,11 +31,12 @@ GUI の **Device manager → Drivers → vcan** で `vcan0` を作成して起�
 sudo dm-tool link add-vcan vcan0
 ```
 
-### ステップ 2: Simulator からプリセットを起動して接続する
+### ステップ 2: `vcan0` に接続して模擬モーターを起動する
 
 1. アプリメニューまたは端末から `dm-tool gui` を起動します。
-2. 画面左上の接続先で **Simulator** を選び、起動済みの仮想リンク（例: `vcan0`）と試したいプリセットを選びます。
-3. <kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、模擬モーターが見つかり、設定の読出まで自動で完了します。
+2. 画面左上の接続先で `vcan0` を選び、<kbd>Connect</kbd> を押します。
+3. 接続した `vcan0` の行の下に表示される **Virtual motors** で試したいプリセットを選び、<kbd>Start virtual motors</kbd> を押します。
+4. <kbd>Discover</kbd> を押すと、模擬モーターが見つかり、設定の読出まで自動で完了します。
 
 | プロファイル | CLI 名 | 内容 |
 |---|---|---|
@@ -48,9 +46,10 @@ sudo dm-tool link add-vcan vcan0
 | **One V0 motor** | `v0` | V0 通信に対応したモーター 1 台（V0 パラメータ・同定・校正・変調・周波数掃引に対応） |
 | **Two CANopen nodes and a motor** | `canopen` | CANopen ノード 2・3（EDS 搭載）と速度モードのモーター 1 台 |
 
-- **切断と再接続**: <kbd>Disconnect</kbd> は GUI の通信だけを閉じ、仮想モーターは稼働を続けます。同じプリセットへ再接続すると変更済みのレジスタ値がそのまま保たれます。
+- **停止とプリセットの切替**: <kbd>Stop virtual motors</kbd> は模擬モーターだけを止め、`vcan0` の接続はそのまま残ります。別のプリセットを選んで <kbd>Start virtual motors</kbd> を押すと、接続したまま起動し直します。切替後は <kbd>Discover</kbd> で探索し直します。
+- **切断と再接続**: <kbd>Disconnect</kbd> は GUI の通信だけを閉じ、仮想モーターは稼働を続けます。`vcan0` に接続し直して探索すると、変更済みのレジスタ値がそのまま保たれます。
 - **物理モデルとフィードバック**: 仮想モーターは慣性・粘性・レジスタ値（`ACC`・`DEC`・`MAX_SPD`・`KP_*`・`KI_*`・`PMAX` 等）に応じた 1 軸ダイナミクスと簡易熱モデルで応答します。位置は実機と同じくモーター側（減速前）の軸の角度（出力軸の角度 × `Gr`（RID 20））で、`±PMAX` で連続折り返しされます。速度は出力軸の値です。位置の指令（MIT・Position–velocity・CSP・PVT）もモーター側の角度として受け取ります。
-- **切替と終了**: 同じリンクで別のプリセットへ切り替えたとき、または GUI を終了したときは、GUI が起動したプリセットだけを終了します。外部から起動した模擬モーターや `vcan` リンク自体は停止しません。
+- **終了**: プリセットの切替・停止時と GUI の終了時は、GUI が起動したプリセットだけを終了します。外部から起動した模擬モーターや `vcan` リンク自体は停止しません。
 
 ---
 
@@ -77,7 +76,7 @@ dm-tool simulate vcan0 distinct
 
 `Ready on vcan0` と表示されたら待機状態です（終了するときは `Ctrl+C`）。
 
-- **GUI**: 左上の接続先で **Simulator** ではなく通常のインターフェース `vcan0` を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。既存の模擬機器をそのまま探索でき、重複起動しません。GUI を終了しても CLI 側の模擬機器は動き続けます。
+- **GUI**: 左上の接続先で `vcan0` を選び、<kbd>Connect</kbd> を押したら、<kbd>Start virtual motors</kbd> は押さずに <kbd>Discover</kbd> を押します。既存の模擬機器をそのまま探索でき、重複起動しません。GUI を終了しても CLI 側の模擬機器は動き続けます。
 - **CLI**: `dm-tool discover vcan0` や `dm-tool read vcan0 01 02 0E` を実行できます。
 
 使い終わった仮想リンクは **Device manager** の <kbd>Delete</kbd> または `sudo dm-tool link delete-vcan vcan0` で削除できます。

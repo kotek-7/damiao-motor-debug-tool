@@ -32,6 +32,14 @@ impl Profile {
     ];
 
     #[cfg(feature = "gui")]
+    pub fn label(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(p, _)| *p == self)
+            .map_or("", |(_, label)| label)
+    }
+
+    #[cfg(feature = "gui")]
     pub fn cli_name(self) -> &'static str {
         match self {
             Self::Shared => "shared",

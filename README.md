@@ -71,7 +71,7 @@ Cargo からのビルド、`.tar.gz` 展開、チェックサム検証、更新�
 
 ## クイックスタート
 
-### 1. 実機なしで試す（仮想 CAN 上の Simulator）
+### 1. 実機なしで試す（仮想 CAN 上の模擬モーター）
 
 Linux の仮想 CAN リンク（`vcan0`）を作成してから GUI を起動します（GUI 内の **Device manager** からも作成できます）。
 
@@ -80,9 +80,10 @@ sudo dm-tool link add-vcan vcan0
 dm-tool gui
 ```
 
-1. 画面左上の接続先で **Simulator** を選び、起動済みの `vcan0` とプリセットを選びます。
-2. <kbd>Connect</kbd> → <kbd>Discover</kbd> を押すと、GUI が `dm-tool simulate` を別プロセスで起動して通常の SocketCAN 接続を開きます。実機がなくても運転・設定・波形・保守・CANopen を試せます。
-3. 同じ `vcan0` を別端末の CLI（例: `dm-tool discover vcan0`、`dm-tool read vcan0 01 00 0E`）から同時に観測できます。
+1. 画面左上の接続先で `vcan0` を選び、<kbd>Connect</kbd> を押します。
+2. `vcan0` の行の下の **Virtual motors** でプリセットを選んで <kbd>Start virtual motors</kbd> を押すと、GUI が `dm-tool simulate` を別プロセスで起動します（実機でモーターの電源を入れる操作に当たります）。
+3. <kbd>Discover</kbd> を押すと模擬モーターが見つかります。実機がなくても運転・設定・波形・保守・CANopen を試せます。
+4. 同じ `vcan0` を別端末の CLI（例: `dm-tool discover vcan0`、`dm-tool read vcan0 01 00 0E`）から同時に観測できます。
 
 ### 2. 実機モーターへ接続する
 
@@ -110,7 +111,7 @@ ESC 011 state 1 position 291 velocity 1110 torque 1929 (raw) MOS 42 °C winding 
 | ドキュメント | 内容 |
 |---|---|
 | **[インストール](docs/guide/installation.md)** | Ubuntu / Fedora / mise / Cargo / tar.gz の導入・更新・削除と動作要件 |
-| **[Getting Started](docs/guide/getting-started.md)** | 仮想 CAN（`vcan`）上のシミュレーター・外部クライアント観測・実機初回接続までのステップ |
+| **[Getting Started](docs/guide/getting-started.md)** | 仮想 CAN（`vcan`）上の模擬モーター・外部クライアント観測・実機初回接続までのステップ |
 | **[運転・波形・設定](docs/guide/drive-and-registers.md)** | 7 モード運転、波形計測・CSV、従来 39 レジスタ、V0 パラメータ、TXT プリセット |
 | **[保守・周波数掃引・FW 更新](docs/guide/maintenance-and-sweep.md)** | 同定、校正、出力軸検査、変調、従来機種別手順、周波数掃引、高調波解析、FW 更新 |
 | **[CAN ツール・CANopen・CLI](docs/guide/can-tools-and-canopen.md)** | Device manager、ビットタイミング、複数チャネル・再接続、アナライザー、送信キュー、CANopen、CLI |

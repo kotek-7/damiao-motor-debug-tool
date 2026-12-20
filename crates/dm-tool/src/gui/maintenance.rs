@@ -1422,12 +1422,12 @@ fn special_table_summary(ui: &mut egui::Ui, axis: special::Axis, table: &special
 
 #[cfg(test)]
 mod tests {
-    use super::super::{App, Command, Page, Source, wait};
+    use super::super::{App, Command, Page, wait};
     use super::*;
     use crate::simulator::Profile;
 
     fn connect(profile: Profile) -> (App, Motor) {
-        let mut app = App::new(Source::Simulation);
+        let mut app = App::new(String::new());
         app.connect_test(profile);
         wait(&mut app, |app| app.connected());
         app.only_mut().submit(Command::Discover);
