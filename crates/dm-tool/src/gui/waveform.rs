@@ -90,6 +90,13 @@ fn nearest(data: &[Sample], t: f64) -> usize {
         right
     }
 }
+fn in_window(range: &[Sample], sample: Sample) -> bool {
+    let (Some(first), Some(last)) = (range.first(), range.last()) else {
+        return false;
+    };
+    (first.time..=last.time).contains(&sample.time)
+}
+
 /// The change from one sample to another, in the units shown.
 struct Difference {
     /// Negative when the second sample is the earlier one.
@@ -147,6 +154,7 @@ pub(super) struct Waveform {
     cursor: usize,
     selected_sample: Option<usize>,
     follow: bool,
+    reset_bounds: bool,
     path: String,
     file_result: String,
 }
@@ -165,6 +173,7 @@ impl Default for Waveform {
             cursor: 0,
             selected_sample: None,
             follow: true,
+            reset_bounds: false,
             path: String::new(),
             file_result: String::new(),
         }
@@ -207,6 +216,7 @@ impl Waveform {
     fn restart(&mut self) {
         self.anchor = None;
         self.follow = self.file.is_none();
+        self.reset_bounds = true;
         self.selected_sample = None;
         // A file opens at its last sample, like the live view.
         self.cursor = usize::MAX;
@@ -332,11 +342,13 @@ impl Waveform {
                 ui.label("Selected sample no longer retained");
                 if ui.button("Follow latest retained sample").clicked() {
                     self.follow = true;
+                    self.reset_bounds = true;
                 }
                 return vec![];
             }
         }
         let range = &data[data.len().saturating_sub(self.visible)..];
+        let reset_bounds = std::mem::take(&mut self.reset_bounds);
         let link = egui::Id::unique(("feedback", live, data[0].f.motor, self.visible));
         for (i, name) in SERIES.iter().enumerate() {
             if !self.series[i] {
@@ -352,8 +364,11 @@ impl Waveform {
             // 静止中の1コードの揺れを、縦軸いっぱいに拡大しない。
             let margin = 10. * range[0].resolution(i, units);
             let plot = Plot::new((link, i))
+                .id(link.with(i))
                 .height(120.)
                 .allow_drag(false)
+                // 外側の ScrollArea と衝突し、ホイールで自動追従が外れるのを防ぐ。
+                .allow_scroll(false)
                 .sense(egui::Sense::click_and_drag())
                 .link_axis(link, egui::Vec2b::new(true, false))
                 .custom_y_axes(vec![
@@ -366,11 +381,18 @@ impl Waveform {
                 .include_y(low - margin)
                 .include_y(high + margin)
                 .show(ui, |plot| {
-                    if let Some(t) = self.anchor {
+                    if reset_bounds {
+                        plot.set_auto_bounds(true);
+                    }
+                    // 表示ウィンドウ外の VLine は X 軸の自動範囲を古い時刻へ引き伸ばすため描かない。
+                    if let Some(t) = self.anchor
+                        && in_window(range, t)
+                    {
                         plot.vline(egui_plot::VLine::new("Point A", t.time.as_secs_f64()));
                     }
                     if !self.follow
                         && let Some(point) = data.get(self.cursor)
+                        && in_window(range, *point)
                     {
                         plot.vline(
                             egui_plot::VLine::new("Point B", point.time.as_secs_f64())
@@ -429,7 +451,11 @@ impl Waveform {
                 self.anchor = None;
             }
             if live {
+                let was_following = self.follow;
                 ui.checkbox(&mut self.follow, "Follow latest");
+                if !was_following && self.follow {
+                    self.reset_bounds = true;
+                }
             }
         });
         let s = data[self.cursor];
@@ -903,5 +929,83 @@ mod tests {
         };
         let d = Difference::between(same[0], same[1], units);
         assert_eq!((d.seconds, d.slope(0)), (0., None));
+    }
+
+    #[test]
+    fn markers_outside_visible_window_do_not_stretch_plot_x_bounds() {
+        let samples = line(None);
+        let motor = samples[0].f.motor;
+        let window = &samples[25..];
+        assert!(!in_window(&[], samples[0]));
+        assert!(!in_window(window, samples[0]));
+        assert!(!in_window(window, samples[24]));
+        assert!(in_window(window, samples[25]));
+        assert!(in_window(window, samples[49]));
+
+        let mut w = Waveform {
+            samples: samples.iter().copied().collect(),
+            target: Some(motor),
+            visible: 25,
+            anchor: Some(samples[0]),
+            cursor: 2,
+            selected_sample: Some(samples[2].sequence),
+            follow: false,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let link = egui::Id::unique(("feedback", true, motor, w.visible));
+        let plot_id = link.with(0usize);
+        let render = |w: &mut Waveform| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| w.show(ui, Some(motor)));
+            });
+            out.textures_delta.clear();
+        };
+        render(&mut w);
+        render(&mut w);
+        let first_t = window[0].time.as_secs_f64();
+        let last_t = window[window.len() - 1].time.as_secs_f64();
+        let mem = egui_plot::PlotMemory::load(&ctx, plot_id).expect("plot memory");
+        let bounds = mem.bounds();
+        assert!(
+            bounds.min()[0] >= first_t - 0.05 && bounds.max()[0] <= last_t + 0.05,
+            "plot X bounds [{}, {}] stretched outside [{first_t}, {last_t}]",
+            bounds.min()[0],
+            bounds.max()[0]
+        );
+
+        // 手動ズーム等で auto_bounds が外れた後、Follow latest 復帰（reset_bounds）で最新ウィンドウへ戻る。
+        let mut locked = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                Plot::new("linked-x-lock")
+                    .link_axis(link, egui::Vec2b::new(true, false))
+                    .show(ui, |plot| plot.set_plot_bounds_x(0.0..=0.05));
+            });
+        });
+        locked.textures_delta.clear();
+        render(&mut w);
+        let locked_mem = egui_plot::PlotMemory::load(&ctx, plot_id).expect("locked memory");
+        assert!(
+            !locked_mem.auto_bounds.x && locked_mem.bounds().max()[0] < 0.1,
+            "expected locked bounds, got auto={} [{}, {}]",
+            locked_mem.auto_bounds.x,
+            locked_mem.bounds().min()[0],
+            locked_mem.bounds().max()[0]
+        );
+
+        w.follow = true;
+        w.reset_bounds = true;
+        render(&mut w);
+        render(&mut w);
+        let restored = egui_plot::PlotMemory::load(&ctx, plot_id).expect("restored memory");
+        assert!(
+            restored.auto_bounds.x
+                && restored.bounds().min()[0] >= first_t - 0.05
+                && restored.bounds().max()[0] <= last_t + 0.05,
+            "bounds did not reset to [{first_t}, {last_t}], got auto={} [{}, {}]",
+            restored.auto_bounds.x,
+            restored.bounds().min()[0],
+            restored.bounds().max()[0]
+        );
     }
 }
