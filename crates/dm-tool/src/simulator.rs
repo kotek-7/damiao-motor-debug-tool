@@ -64,6 +64,7 @@ impl Profile {
                     .with_register(39, [0; 4])
                     .with_register(40, [0; 4])
                     .with_register(20, 19.2032f32.to_le_bytes())
+                    .with_register(6, 200f32.to_le_bytes())
                     .with_register(22, 200f32.to_le_bytes());
                 bus.add_motor(axis);
             }

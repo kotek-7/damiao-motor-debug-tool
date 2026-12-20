@@ -1,3 +1,4 @@
+use crate::physics::{self, Command, Params, Physics};
 use can::{Format, Frame, Id, StandardId};
 use dm_motor::maintenance::{
     self, Status, calibration,
@@ -201,25 +202,27 @@ pub struct Axis {
     registers: BTreeMap<u8, [u8; 4]>,
     answers_status: bool,
     enabled: bool,
-    position: f32,
-    velocity: f32,
-    torque: f32,
+    physics: Physics,
     moved: Instant,
-    samples: u32,
 }
 
 impl Axis {
     pub fn new(esc: u32, master: u32, mode: Mode) -> Self {
         let mut registers: BTreeMap<u8, [u8; 4]> = (0..=37).map(|rid| (rid, [0; 4])).collect();
         for (rid, v) in [
-            (21, 12.5f32),
-            (22, 30.),
-            (23, 10.),
+            (4, physics::DEFAULT_ACC),
+            (5, physics::DEFAULT_DEC),
+            (6, physics::DEFAULT_MAX_SPD),
+            (11, physics::DEFAULT_DAMP),
+            (12, physics::DEFAULT_INERTIA),
+            (21, physics::DEFAULT_PMAX),
+            (22, physics::DEFAULT_VMAX),
+            (23, physics::DEFAULT_TMAX),
             (24, 1000.),
-            (25, 1.),
-            (26, 2.),
-            (27, 3.),
-            (28, 4.),
+            (25, physics::DEFAULT_KP_ASR),
+            (26, physics::DEFAULT_KI_ASR),
+            (27, physics::DEFAULT_KP_APR),
+            (28, physics::DEFAULT_KI_APR),
         ] {
             registers.insert(rid, v.to_le_bytes());
         }
@@ -241,11 +244,8 @@ impl Axis {
             registers,
             answers_status: true,
             enabled: false,
-            position: 0.,
-            velocity: 0.,
-            torque: 0.,
+            physics: Physics::default(),
             moved: Instant::now(),
-            samples: 0,
         }
     }
 
@@ -302,60 +302,118 @@ impl Axis {
         replies
     }
 
+    /// Advance mechanical and thermal dynamics up to `now` even when no frames arrive.
+    pub fn tick(&mut self, now: Instant) {
+        self.advance_to(now);
+    }
+
     fn number(&self, rid: u8) -> u32 {
-        u32::from_le_bytes(self.registers[&rid])
+        self.registers
+            .get(&rid)
+            .copied()
+            .map_or(0, u32::from_le_bytes)
     }
-    fn limit(&self, rid: u8) -> f32 {
-        f32::from_le_bytes(self.registers[&rid])
+    fn float_register(&self, rid: u8) -> f32 {
+        self.registers
+            .get(&rid)
+            .copied()
+            .map_or(0.0, f32::from_le_bytes)
     }
-    fn advance(&mut self) {
-        let now = Instant::now();
-        if self.enabled {
-            self.position += self.velocity * (now - self.moved).as_secs_f32();
+    fn params(&self) -> Params {
+        Params {
+            pmax: self.float_register(21),
+            vmax: self.float_register(22),
+            tmax: self.float_register(23),
+            kp_max: self.float_register(39),
+            kd_max: self.float_register(40),
+            damp: self.float_register(11),
+            inertia: self.float_register(12),
+            acc: self.float_register(4),
+            dec_mag: 0.0,
+            max_spd: self.float_register(6),
+            kp_asr: self.float_register(25),
+            ki_asr: self.float_register(26),
+            kp_apr: self.float_register(27),
+            ki_apr: self.float_register(28),
         }
-        self.moved = now;
+        .sanitized(self.float_register(5))
+    }
+    fn advance_to(&mut self, now: Instant) {
+        let dt = now.saturating_duration_since(self.moved).as_secs_f32();
+        if now > self.moved {
+            self.moved = now;
+        }
+        let params = self.params();
+        self.physics.step(dt, self.enabled, &params);
     }
     fn apply(&mut self, mode: Mode, data: &[u8]) {
         let float = |i: usize| {
             data.get(i..i + 4)
                 .map_or(0., |b| f32::from_le_bytes(b.try_into().unwrap()))
         };
+        let u16_at = |i: usize| {
+            data.get(i..i + 2)
+                .map_or(0u16, |b| u16::from_le_bytes(b.try_into().unwrap()))
+        };
+        let params = self.params();
         match mode {
             Mode::Mit if data.len() == 8 => {
                 let word = u64::from_be_bytes(data.try_into().unwrap());
-                let field = |shift: u32, bits: u32, limit: f32| {
+                let signed = |shift: u32, bits: u32, limit: f32| {
                     let max = (1u64 << bits) - 1;
                     (2. * ((word >> shift) & max) as f32 / max as f32 - 1.) * limit
                 };
-                if word >> 24 & 0xfff != 0 {
-                    self.position = field(48, 16, self.limit(21));
-                }
-                self.velocity = if word >> 12 & 0xfff != 0 {
-                    field(36, 12, self.limit(22))
-                } else {
-                    0.
+                let unsigned = |shift: u32, bits: u32, limit: f32| {
+                    let max = (1u64 << bits) - 1;
+                    (((word >> shift) & max) as f32 / max as f32) * limit
                 };
-                self.torque = field(0, 12, self.limit(23));
+                self.physics.set_command(Command::Mit {
+                    position: signed(48, 16, params.pmax),
+                    velocity: signed(36, 12, params.vmax),
+                    kp: unsigned(24, 12, params.kp_max),
+                    kd: unsigned(12, 12, params.kd_max),
+                    torque: signed(0, 12, params.tmax),
+                });
             }
-            Mode::PositionVelocity | Mode::Csp | Mode::Pvt => {
-                self.position = float(0);
-                self.velocity = 0.;
+            Mode::PositionVelocity | Mode::Csp => {
+                self.physics.set_command(Command::PositionVelocity {
+                    position: float(0),
+                    max_speed: float(4),
+                });
             }
-            Mode::Velocity | Mode::Csv => self.velocity = float(0),
-            Mode::Cst => self.torque = float(0),
+            Mode::Pvt => {
+                self.physics.set_command(Command::Pvt {
+                    position: float(0),
+                    max_speed: f32::from(u16_at(4)) / 100.0,
+                    torque_fraction: f32::from(u16_at(6)) / 10000.0,
+                });
+            }
+            Mode::Velocity | Mode::Csv => {
+                self.physics
+                    .set_command(Command::Velocity { velocity: float(0) });
+            }
+            Mode::Cst => {
+                self.physics
+                    .set_command(Command::Torque { torque: float(0) });
+            }
             Mode::Mit => {}
         }
     }
-    fn feedback(&mut self) -> [u8; 8] {
-        let n = self.samples;
-        self.samples = n.wrapping_add(1);
+    fn feedback(&self) -> [u8; 8] {
+        let params = self.params();
         let code = |v: f32, limit: f32, max: f32| {
             ((v.clamp(-limit, limit) / limit + 1.) / 2. * max).round() as u16
         };
-        let p = code(self.position, self.limit(21), 65535.);
-        let moving = |v| if self.enabled { v } else { 0. };
-        let v = code(moving(self.velocity), self.limit(22), 4095.);
-        let t = code(moving(self.torque), self.limit(23), 4095.);
+        let pos = physics::wrap_position(self.physics.position(), params.pmax);
+        let p = code(pos, params.pmax, 65535.);
+        // Real motors continue reporting actual shaft velocity while coasting after disable.
+        let v = code(self.physics.velocity(), params.vmax, 4095.);
+        let torque = if self.enabled {
+            self.physics.torque()
+        } else {
+            0.0
+        };
+        let t = code(torque, params.tmax, 4095.);
         let [hi, lo] = p.to_be_bytes();
         [
             u8::from(self.enabled) << 4 | (self.number(8) & 15) as u8,
@@ -364,8 +422,8 @@ impl Axis {
             (v >> 4) as u8,
             ((v & 15) as u8) << 4 | (t >> 8) as u8,
             t as u8,
-            30 + (n % 12) as u8,
-            35 + (n % 8) as u8,
+            self.physics.mos_celsius(),
+            self.physics.winding_celsius(),
         ]
     }
     fn configure(&mut self, data: &[u8]) -> Option<Vec<u8>> {
@@ -377,6 +435,10 @@ impl Axis {
             [_, _, 0x55, rid, a, b, c, d] => {
                 Register::find(rid).filter(|r| r.writable)?;
                 *self.registers.get_mut(&rid)? = [a, b, c, d];
+                if rid == 10 {
+                    // V13+: switching control mode clears any held drive setpoint.
+                    self.physics.clear_command();
+                }
                 Some(data.to_vec())
             }
             [lo, hi, 0xaa, ..] => Some(vec![lo, hi, 0xaa, 1, 0, 0, 0, 0]),
@@ -799,7 +861,7 @@ impl Axis {
         if self.speaks == Speaks::Boot {
             return None;
         }
-        self.advance();
+        self.advance_to(Instant::now());
         let esc = self.number(8);
         let master = StandardId::new(self.number(7) as u16)?;
         if id == 0x7ff {
@@ -814,12 +876,17 @@ impl Axis {
         }
         match *data {
             [255, 255, 255, 255, 255, 255, 255, op @ 0xfb..=0xfe] => match op {
-                0xfc => self.enabled = true,
+                0xfc => {
+                    if !self.enabled {
+                        self.enabled = true;
+                        self.physics.reset_controllers();
+                    }
+                }
                 0xfd => {
                     self.enabled = false;
-                    (self.velocity, self.torque) = (0., 0.);
+                    self.physics.clear_command();
                 }
-                0xfe => self.position = 0.,
+                0xfe => self.physics.set_zero_position(),
                 _ => {}
             },
             _ if self.enabled => self.apply(mode, data),
@@ -1153,5 +1220,98 @@ mod tests {
         assert_eq!(swept.points[8].status, sweep::PointStatus::SolveFailed);
         assert_eq!(swept.points[9].status, sweep::PointStatus::CurrentLimit);
         assert!(swept.bandwidth_3db_hz().is_some());
+    }
+
+    #[test]
+    fn can_feedback_wraps_position_coasts_on_disable_and_clears_on_mode_switch() {
+        use dm_motor::{Action, Feedback, Limits, Setpoint};
+        let mut axis = Axis::new(1, 2, Mode::Velocity);
+        let motor = Motor {
+            esc: StandardId::new(1).unwrap(),
+            master: StandardId::new(2).unwrap(),
+        };
+        let limits = Limits::new(
+            physics::DEFAULT_PMAX,
+            physics::DEFAULT_VMAX,
+            physics::DEFAULT_TMAX,
+            physics::DEFAULT_KP_MAX,
+            physics::DEFAULT_KD_MAX,
+        );
+        let decode_pos_vel_torque = |frame: &Frame| {
+            let fb = Feedback::decode(frame, &[motor]).unwrap();
+            let pos = (2.0 * f32::from(fb.position) / 65535.0 - 1.0) * limits.position;
+            let vel = (2.0 * f32::from(fb.velocity) / 4095.0 - 1.0) * limits.velocity;
+            let trq = (2.0 * f32::from(fb.torque) / 4095.0 - 1.0) * limits.torque;
+            (fb.state, pos, vel, trq, fb.mos_celsius, fb.winding_celsius)
+        };
+
+        let enable = motor.action(Mode::Velocity, Action::Enable).unwrap();
+        let reply = axis.receive_frame(&enable);
+        assert_eq!(decode_pos_vel_torque(&reply[0]).0, 1);
+
+        // Drive at -20 rad/s and advance via tick() so it wraps past -12.5 rad.
+        let drive = motor
+            .command(Setpoint::Velocity { velocity: -20.0 }, limits)
+            .unwrap();
+        let _ = axis.receive_frame(&drive);
+        let mut t = Instant::now();
+        for _ in 0..150 {
+            t += Duration::from_millis(10);
+            axis.tick(t);
+        }
+        let fb1 = axis.receive_frame(&motor.status_request());
+        let (state1, pos1, vel1, _trq1, mos1, wnd1) = decode_pos_vel_torque(&fb1[0]);
+        assert_eq!(state1, 1);
+        assert!(vel1 < -15.0, "vel1={vel1}");
+        assert!(
+            pos1 > -12.3 && pos1 < 12.5,
+            "wrapped position must not stick at -12.5, got {pos1}"
+        );
+        assert!(mos1 >= 25 && wnd1 >= 25);
+
+        // Measure dp/dt matches feedback velocity (away from wrap boundary).
+        let t_next = t + Duration::from_millis(10);
+        axis.tick(t_next);
+        let fb2 = axis.receive_frame(&motor.status_request());
+        let (_, pos2, vel2, _, _, _) = decode_pos_vel_torque(&fb2[0]);
+        let mut dp = pos2 - pos1;
+        if dp > limits.position {
+            dp -= 2.0 * limits.position;
+        } else if dp < -limits.position {
+            dp += 2.0 * limits.position;
+        }
+        let measured_vel = dp / 0.01;
+        assert!(
+            (measured_vel - vel2).abs() < 1.0,
+            "dp/dt={measured_vel} fb_vel={vel2}"
+        );
+
+        // Disable: torque drops to 0 immediately, while real coasting velocity stays non-zero.
+        let disable = motor.action(Mode::Velocity, Action::Disable).unwrap();
+        let dis_reply = axis.receive_frame(&disable);
+        let (state_d, _, vel_d, trq_d, _, _) = decode_pos_vel_torque(&dis_reply[0]);
+        assert_eq!(state_d, 0);
+        assert!(trq_d.abs() < 0.05, "trq_d={trq_d}");
+        assert!(vel_d < -10.0, "coasting velocity must be reported: {vel_d}");
+
+        // Set zero position resets output position to 0.
+        let save_zero = motor.action(Mode::Velocity, Action::SaveZero).unwrap();
+        let zero_reply = axis.receive_frame(&save_zero);
+        let (_, pos_z, _, _, _, _) = decode_pos_vel_torque(&zero_reply[0]);
+        assert!(pos_z.abs() < 0.05, "pos_z={pos_z}");
+
+        // Switching CTRL_MODE clears held command.
+        let _ = axis.receive_frame(&enable);
+        let _ = axis.receive_frame(&drive);
+        let switch = Frame::classic(StandardId::MAX, &[1, 0, 0x55, 10, 1, 0, 0, 0]).unwrap();
+        let _ = axis.receive_frame(&switch);
+        let t_after = t_next + Duration::from_millis(20);
+        axis.tick(t_after);
+        let fb_after = axis.receive_frame(&motor.status_request());
+        let (_, _, _, trq_after, _, _) = decode_pos_vel_torque(&fb_after[0]);
+        assert!(
+            trq_after.abs() < 0.05,
+            "mode switch must clear drive: {trq_after}"
+        );
     }
 }

@@ -29,7 +29,10 @@ impl Device {
 
     pub fn tick(&mut self, now: Instant) -> Vec<Frame> {
         match self {
-            Self::Motor(_) => vec![],
+            Self::Motor(axis) => {
+                axis.tick(now);
+                vec![]
+            }
             Self::Canopen(node) => node.tick(now).into_iter().collect(),
         }
     }

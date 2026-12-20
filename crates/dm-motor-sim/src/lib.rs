@@ -2,6 +2,7 @@
 mod axis;
 mod bus;
 mod canopen;
+mod physics;
 
 pub use axis::{Axis, Speaks};
 pub use bus::{Bus, Device, DeviceId, Loopback};
