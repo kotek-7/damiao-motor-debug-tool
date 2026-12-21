@@ -4,7 +4,7 @@
 
 # DAMIAO Motor Debug Tool
 
-**DAMIAO モーターを動かし、測り、設定する**
+DAMIAO 製モーターの運転、設定変更、校正、ファームウェア更新と、CAN 通信の記録を行う Linux / Windows 用ツールです。
 
 [![Release](https://img.shields.io/github/v/release/kotek-7/damiao-motor-debug-tool?label=release&color=4f7fc4)](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/kotek-7/damiao-motor-debug-tool/ci.yml?branch=main&label=CI)](https://github.com/kotek-7/damiao-motor-debug-tool/actions/workflows/ci.yml)
@@ -14,25 +14,27 @@
 
 </div>
 
-## できること
+## 機能
 
-- **[運転と波形](docs/guide/drive.md)** — 7 つの制御モードで動かし、応答を波形で測る
-- **[設定](docs/guide/parameters.md)** — レジスタを一覧で読み書きし、別のモーターへ複製する
-- **[保守](docs/guide/maintenance-and-sweep.md)** — パラメータ同定、エンコーダ校正、周波数掃引、FW 更新
-- **[CAN 解析](docs/guide/can-tools-and-canopen.md#can-アナライザーとステータスバー)** — バスの通信を記録して絞り込み、任意のフレームを送る
-- **[CANopen](docs/guide/can-tools-and-canopen.md#canopen-ノード操作)** — EDS を読み込み、SDO・PDO・NMT を操作する
-- **[CLI](docs/guide/can-tools-and-canopen.md#cli-リファレンス)** — 端末やスクリプトから読み書きする
+| 機能 | 内容 |
+|---|---|
+| [運転と波形](docs/guide/drive.md) | 位置・速度・トルクなどの指令値をモーターに送信し、モーターから受信した位置・速度・トルク・温度をグラフに表示します |
+| [設定](docs/guide/parameters.md) | モーターの CAN ID、制御ゲイン、保護値などのレジスタを読み書きします。レジスタの値はファイルに保存し、別のモーターに書き込めます |
+| [保守](docs/guide/maintenance-and-sweep.md) | モーターの抵抗や慣性の同定、エンコーダの校正、周波数応答の測定、ファームウェアの更新を行います |
+| [CAN 通信の記録と送信](docs/guide/can-tools-and-canopen.md#can-アナライザーとステータスバー) | CAN バス上のフレームを記録し、ID や送受信の方向で絞り込みます。ID とデータを指定してフレームを送信することもできます |
+| [CANopen](docs/guide/can-tools-and-canopen.md#canopen-ノード操作) | EDS ファイルを読み込み、CANopen ノードのオブジェクトの読み書き、PDO マッピングの変更、NMT 状態の切り替えを行います |
+| [CLI](docs/guide/can-tools-and-canopen.md#cli-リファレンス) | モーターの探索、レジスタの読み書き、CAN フレームの送信をコマンドで実行します |
 
-公式 DMTool から移る場合は、[機能の対応表](docs/guide/compatibility.md)で違いを確認できます。
+公式の DMTool にある機能のうち、このツールで使えるものは[機能対応表](docs/guide/compatibility.md)にまとめています。
 
 ## インストール
 
-| OS（x86_64） | 使える CAN アダプタ |
+| OS（x86_64） | 対応する CAN アダプタ |
 |---|---|
-| Linux | SocketCAN、SLCAN |
-| Windows | `gs_usb` 互換（CANable、candleLight など） |
+| Linux | SocketCAN または SLCAN で接続できるもの |
+| Windows | `gs_usb` 互換のもの（CANable、candleLight など） |
 
-Windows 版は、実機での検証がまだ十分ではありません。
+Windows 版は実際のアダプタとモーターで十分に試していないため、接続や運転に失敗することがあります。失敗した場合は [Issue](https://github.com/kotek-7/damiao-motor-debug-tool/issues) で報告してください。
 
 **Ubuntu 24.04 以降**
 
@@ -47,15 +49,17 @@ sudo apt update && sudo apt install dm-tool
 scoop install https://kotek-7.github.io/damiao-motor-debug-tool/scoop/dm-tool.json
 ```
 
-Fedora、mise、MSI、Cargo などは[インストール](docs/guide/installation.md)にあります。
+Fedora の RPM、Windows の MSI、mise、Cargo でインストールする手順は[インストール](docs/guide/installation.md)に記載しています。
 
-## はじめる
+## モーターに接続する
 
-```sh
-dm-tool gui
-```
+1. CAN アダプタを PC とモーターに接続し、モーターの電源を入れます。
+2. `dm-tool gui` を実行して GUI を起動します。
+3. [CAN アダプタのビットレート](docs/guide/getting-started.md#3-実機モーターへ初めて接続する)を、モーターの通信速度と同じ値に設定します。
+4. ウィンドウ左上の選択欄で、CAN アダプタのインターフェース名（Linux は `can0`、Windows は `gsusb0` など）を選び、<kbd>Connect</kbd> を押します。
+5. <kbd>Discover</kbd> を押します。応答したモーターの ESC ID と Master ID が表示されます。
 
-画面左上でリンクを選び、<kbd>Connect</kbd>、<kbd>Discover</kbd> の順に押すと、つながっているモーターが並びます。リンクの準備は [Getting Started](docs/guide/getting-started.md) で説明しています。Linux では、実機がなくても[模擬モーター](docs/guide/getting-started.md#1-模擬モーターで試すlinux)で試せます。
+Linux では、モーターの応答を模擬するプログラムを使い、[実機なしで GUI を操作する](docs/guide/getting-started.md#1-模擬モーターで試すlinux)こともできます。
 
 ## 開発
 
