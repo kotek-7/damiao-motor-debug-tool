@@ -1,4 +1,15 @@
 # Changelog
+## [0.10.1](https://github.com/kotek-7/damiao-motor-debug-tool/compare/v0.10.0...v0.10.1)
+
+### 修正
+
+- シミュレーターの位置をモーター側の角度で返し指令もモーター側で受け取る (&#91;#19](https:&#x2F;&#x2F;github.com&#x2F;kotek-7&#x2F;damiao-motor-debug-tool&#x2F;pull&#x2F;19))
+
+### 新機能
+
+- 仮想モーターを dm-motor-sim へ分離し GUI の Simulator を vcan 接続へ統一 (&#91;#9](https:&#x2F;&#x2F;github.com&#x2F;kotek-7&#x2F;damiao-motor-debug-tool&#x2F;pull&#x2F;9))
+- 仮想モーターに1軸物理ダイナミクス・熱モデルと実機準拠のFBを追加
+
 ## [0.10.0](https://github.com/kotek-7/damiao-motor-debug-tool/compare/v0.9.0...v0.10.0)
 
 ### 修正
