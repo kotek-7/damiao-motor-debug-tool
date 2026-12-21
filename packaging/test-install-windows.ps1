@@ -30,9 +30,8 @@ try {
 
     $extract = Join-Path $work "out"
     Expand-Archive -Path $zipPath -DestinationPath $extract -Force
-    $root = Get-ChildItem -Directory $extract | Select-Object -First 1
-    if ($null -eq $root) { $root = Get-Item $extract }
-    $exe = Join-Path $root.FullName "dm-tool.exe"
+    # distのzipは、tar.gzと違い最上位ディレクトリを持たない。
+    $exe = Join-Path $extract "dm-tool.exe"
 
     $verOut = (& $exe --version).Trim()
     if ($verOut -ne "dm-tool $version") {
