@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "can"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "embedded-can",
  "nix",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "dm-motor"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "can",
  "configparser",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "dm-motor-sim"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "can",
  "dm-motor",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "dm-tool"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "calamine",
  "can",
