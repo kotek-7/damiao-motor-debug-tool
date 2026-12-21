@@ -34,4 +34,4 @@
 - [x] 5.1 全ページを読者として通読し、各セクションの要点を一文で言えない箇所と、外せる語が残る箇所を直す
 - [x] 5.2 相対リンク・アンカー・画像・代替テキスト・Mermaid 構文を検査し、エラーと旧パス参照が 0 件であることを確認する
 - [x] 5.3 `openspec/specs/documentation/spec.md` の Purpose を新しい方針に合わせ、`openspec validate --all` が通ることを確認する
-- [ ] 5.4 `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、配布物の生成と検証が通ることを確認する。手元で実行できない検証は CI の結果で確認する
+- [x] 5.4 `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、配布物の生成と検証が通ることを確認する。手元で実行できない検証は CI の結果で確認する
