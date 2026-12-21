@@ -2,38 +2,58 @@
 
 # CAN ツール・CANopen・CLI
 
-Device manager によるリンク設定と手動ビットタイミング、複数チャネル接続と自動再接続、CAN アナライザー、Raw CAN 送信キュー、CANopen ノード操作、および CLI コマンド群の使い方を解説します。
+CAN リンクの設定と手動ビットタイミング、複数チャネル接続と自動再接続、CAN アナライザー、Raw CAN 送信キュー、CANopen ノード操作、および CLI コマンド群の使い方を解説します。
 
 ---
 
-## Device manager と手動ビットタイミング
+## CAN リンクの設定（Device manager）
 
-**Device manager** タブでは、Linux では **CAN links** でリンクの状態確認・速度変更・起動・停止を、**Drivers** で gs_usb 確認・SLCAN 割当・vcan 作成を行えます。Windows では検出済み `gs_usb` アダプタの識別情報・クロック・許容タイミング範囲・WinUSB ドライバ状態を確認できます（接続速度と手動ビットタイミングは接続バーで指定します）。
+### Linux
 
-<img src="../images/gui-devices.png" width="820" alt="Device manager タブで CAN links と Drivers の vcan 作成欄を表示している画面">
+**Device manager** タブは、既存リンクを操作する **CAN links** と、リンクを用意する **Drivers** に分かれています。
 
 > [!WARNING]
-> **リンク変更時の自動安全停止**: 接続中のリンクに対して速度変更・タイミング適用・停止を実行すると、ツールは自動的にそのリンクの周期送信とキューを止め、モーターへ無効化指令を送って最大 0.5 秒応答を待ってから切断します。リンク設定はシステム全体で共有されるため、他のアプリケーションの通信にも影響します。
+> **リンク変更時の自動安全停止**: 接続中のリンクに対して速度変更・タイミング適用・停止を実行すると、GUI はそのリンクの周期送信とキューを止め、モーターへ無効化指令を送って最大 0.5 秒応答を待ってから切断します。リンク設定はシステム全体で共有されるため、他のアプリケーションの通信にも影響します。
 
-### 手動ビットタイミングの計算と適用
+<img src="../images/gui-devices.png" width="820" alt="Device manager タブの CAN links に起動中の vcan0 が、Drivers に vcan の作成欄が表示されている画面">
 
-物理 CAN ドライバがクロックと範囲（TSEG1・TSEG2・SJW・BRP）を報告するリンクでは、リンク行の **Bit timing** を展開して両相（調停相 / CAN FD データ相）のタイミングを細かく設定できます。
+| 区分 | できること |
+|---|---|
+| **CAN links** | リンクの状態確認、起動・停止、ビットレートと CAN FD データ相速度の変更、`vcan` の削除、SLCAN の解除 |
+| **Drivers → gs_usb** | 接続中の gs_usb 基板のリンク名と USB 識別情報の確認 |
+| **Drivers → SLCAN** | シリアルポート・リンク名・速度を指定した SLCAN 基板の割り当て |
+| **Drivers → vcan** | 仮想 CAN リンクの作成 |
+
+### Windows
+
+通信速度は、画面左上の接続先でチャネルを選ぶと下に表示される設定欄で指定し、<kbd>Connect</kbd> を押したときに適用します。接続中の速度を変えるには、<kbd>Disconnect</kbd> してから接続し直します。
+
+- **Bit rate**: 調停相の速度（既定 1000 kbps）
+- **CAN FD data**: FD 対応アダプタで CAN FD を使う場合に有効にし、データ相の速度を選択
+
+**Device manager** タブには、検出した `gs_usb` アダプタの状態（`Ready` / `Unavailable`）、USB 識別情報、クロック、ビットタイミングの許容範囲が表示されます。`Unavailable` の場合は [WinUSB ドライバの割り当て](installation.md#winusb-ドライバの割り当て) を確認してください。
+
+---
+
+## 手動ビットタイミング
+
+基板がクロックと許容範囲（TSEG1・TSEG2・SJW・BRP）を報告する場合は、**Bit timing** を展開して調停相と CAN FD データ相のタイミングを個別に設定できます。**Bit timing** は、Linux では **CAN links** のリンク行、Windows では接続先の設定欄にあります。
 
 1. **速度とサンプル点から計算**: ビットレート（bit/s）とサンプル点（%）を入力し、<kbd>Enter</kbd> またはフォーカス移動で `BRP`・`Propagation segment`・`Phase segment 1`・`Phase segment 2`・`SJW` を自動計算します。
-2. **セグメントから逆算**: いずれかのセグメント値を変更すると、実際のビットレートとサンプル点が再計算されます。ドライバの範囲を外れる値は理由が表示され、適用できません。
-3. **適用**: **Start with this timing instead of the bit rate** にチェックを入れて <kbd>Start with this timing</kbd> を押します。ドライバ非対応・権限拒否・リンク停止後の設定失敗は個別の理由と現在のリンク状態で報告されます。
+2. **セグメントから逆算**: いずれかのセグメント値を変更すると、実際のビットレートとサンプル点が再計算されます。許容範囲を外れる値は理由が表示され、適用できません。
+3. **適用**: **Start with this timing instead of the bit rate** にチェックを入れ、Linux では <kbd>Start with this timing</kbd>（起動中のリンクでは <kbd>Restart with this timing</kbd>）、Windows では <kbd>Connect</kbd> を押します。
 
-端末から直接適用する例:
+CLI では `--timing` で指定します。CAN FD のデータ相も手動で指定する場合は `--data-timing` を加えます。
 
 ```sh
-# Linux（root 権限が必要）
+# Linux: リンクの起動時に適用
 sudo dm-tool link up can0 --timing brp=3,prop-seg=6,phase-seg1=7,phase-seg2=2,sjw=1
-
-# Windows（接続時に指定）
-dm-tool.exe discover gsusb0 --timing brp=3,prop-seg=6,phase-seg1=7,phase-seg2=2,sjw=1
 ```
 
-CAN FD のデータ相を併用する場合は `--data-timing`（または `--data-bitrate`）を追加します。
+```powershell
+# Windows: 接続時に適用
+.\dm-tool.exe discover gsusb0 --timing brp=3,prop-seg=6,phase-seg1=7,phase-seg2=2,sjw=1
+```
 
 ---
 
@@ -43,7 +63,7 @@ CAN FD のデータ相を併用する場合は `--data-timing`（または `--da
 
 - **チャネルの独立性**: リンクごとに独立したワーカーが送受信を管理します。複数チャネル接続時のモーター表示は `can1 · ESC 001 · Master 000` のようにリンク名付きで区別されます。
 - **同型 USB 基板の見分け方**: 同じドライバ・型の基板が複数つながっている場合、リンク選択肢にカーソルを合わせると USB ベンダー ID・製品 ID・製造番号（なければ接続ポート）が表示されます。
-- **抜去・外部停止後の自動再接続**: エラーや抜去で切れたリンクは行を残したまま 1 秒ごとに監視し、同じリンク名（USB 基板は同一基板のみ）で起動状態へ戻ると自動で再接続します。安全のため、探索結果・運転状態・周期送信・送信キューは引き継ぎません。操作者による切断および Device manager 経由の変更では自動再接続しません。
+- **抜去・外部停止後の自動再接続**: エラーや抜去で切れたリンクは行を残したまま 1 秒ごとに監視し、同じリンク名（USB 基板は同一基板のみ）で使える状態へ戻ると、切断前と同じ設定で自動的に再接続します。安全のため、探索結果・運転状態・周期送信・送信キューは引き継ぎません。<kbd>Disconnect</kbd> による切断と **Device manager** からのリンク変更では自動再接続しません。
 
 ---
 
@@ -98,7 +118,7 @@ CAN FD のデータ相を併用する場合は `--data-timing`（または `--da
 
 ## CLI リファレンス
 
-GUI を開かず端末やスクリプトから利用できるコマンド群です。
+GUI を開かず端末やスクリプトから利用できるコマンド群です。各コマンドの引数は `dm-tool <コマンド> --help` で確認できます。
 
 ### オフライン復号・検証（CAN 接続不要）
 
@@ -113,34 +133,54 @@ dm-tool read-register 011 003 0E
 dm-tool preview-frame std 123 classic 2 00FF
 ```
 
-<details>
-<summary><b>CAN 操作・模擬・デスクトップ統合コマンド一覧</b></summary>
+### 探索・レジスタ操作・フレーム送信
+
+> [!WARNING]
+> `write`・`save`・`send`・`queue` は、実行するとすぐにフレームを送信します。モーターが動いても安全な状態で、対象のリンクと ID を確認してから実行してください。
 
 ```sh
-# リンク列挙と能力確認（Linux / Windows 共通）
+# リンク列挙と能力確認
 dm-tool interfaces --details
 
-# モーター探索・レジスタ操作（Linux / Windows 共通。Windows では --bitrate / --data-bitrate / --timing 指定可、既定 1000000）
+# モーター探索とレジスタの読出・書込（再読照合付き）・不揮発保存
 dm-tool discover can0
 dm-tool read can0 01 00 0E
 dm-tool write can0 01 00 18 1500
 dm-tool save can0 01 00
 
-# 任意フレーム送信・ファイルキュー送信（Linux / Windows 共通）
+# 任意フレーム送信・ファイルに列挙したフレームの順次送信（2 回、100 ms 間隔）
 dm-tool send can0 std 123 classic 2 00FF
 dm-tool queue can0 frames.txt 2 100
+```
 
-# 以下は Linux のみ
+Linux では起動済みリンクの速度をそのまま使います。Windows では `can0` を `gsusb0` などのチャネル名に置き換え、接続時の速度を次のオプションで指定します（`interfaces` を除く）。
+
+| Windows のオプション | 内容 |
+|---|---|
+| `--bitrate` | 調停相の速度（bit/s、既定 `1000000`） |
+| `--data-bitrate` | CAN FD データ相の速度（bit/s）。`--timing` とは併用不可 |
+| `--timing` | `--bitrate` の代わりに使う調停相のビットタイミング |
+| `--data-timing` | CAN FD データ相のビットタイミング。`--timing` と併用 |
+
+### リンク管理・模擬モーター・メニュー登録（Linux）
+
+> [!WARNING]
+> `dm-tool link` は、GUI からの変更と異なりモーターを無効化せずにリンクを変更します。運転中のモーターを停止してから実行してください。
+
+<details>
+<summary><b>Linux 専用コマンド一覧</b></summary>
+
+```sh
 # リンク管理（root 権限が必要）
 sudo dm-tool link up can0 --bitrate 1000000
 sudo dm-tool link up can0 --bitrate 1000000 --data-bitrate 5000000
 sudo dm-tool link down can0
 sudo dm-tool link add-vcan vcan0
 sudo dm-tool link delete-vcan vcan0
-sudo dm-tool link attach-slcan /dev/ttyACM0 slcan0 1000000
+sudo dm-tool link attach-slcan /dev/ttyACM0 slcan0 --bitrate 1000000
 sudo dm-tool link detach-slcan slcan0
 
-# 仮想リンク向け模擬モーター（shared / distinct / dm3520 / canopen / v0）
+# 模擬モーター（shared / distinct / dm3520 / canopen / v0）
 dm-tool simulate vcan0 dm3520
 
 # アプリメニュー登録の追加・削除

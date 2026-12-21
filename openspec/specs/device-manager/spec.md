@@ -1,14 +1,14 @@
-# Linux デバイス管理とビットタイミング設定 Specification
+# デバイス管理とビットタイミング設定 Specification
 
 ## Purpose
 
-Linux 環境における SocketCAN リンクの起動・停止・速度変更・手動ビットタイミング設定、仮想 CAN（vcan）の作成削除、および SLCAN 基板の割当解除を、一般ユーザーの GUI と最小権限の昇格コマンド（`dm-tool link`）の分離によって安全に行うための仕様を定義する。
+CAN リンクと USB-CAN アダプタの状態確認、および通信速度・手動ビットタイミングの設定を安全に行うための仕様を定義する。Linux では SocketCAN リンクの起動・停止、仮想 CAN（vcan）の作成・削除、SLCAN 基板の割当・解除を、一般ユーザーの GUI と昇格コマンド（`dm-tool link`）の分離によって行う。Windows では `gs_usb` アダプタの情報表示と接続時の速度設定を行う。
 
 ## Requirements
 
 ### Requirement: リンク一覧とドライバー別設定
 
-Device manager は、既存リンクの状態と操作を CAN links にまとめ、その下の Drivers で gs_usb・SLCAN・vcan の管理画面を切り替えられるようにしなければならない（SHALL）。
+Linux 環境において、Device manager は既存リンクの状態と操作を CAN links にまとめ、その下の Drivers で gs_usb・SLCAN・vcan の管理画面を切り替えられるようにしなければならない（SHALL）。
 
 #### Scenario: gs_usb のリンクを確認する
 - **WHEN** Linux が gs_usb のリンクを作成した後、ユーザーが CAN links を更新して Drivers の gs_usb を選ぶ
@@ -24,7 +24,7 @@ Device manager は、既存リンクの状態と操作を CAN links にまとめ
 
 ### Requirement: 一般ユーザー GUI と管理者権限コマンドの分離
 
-システムは GUI 本体を一般ユーザー権限で実行し、Netlink 操作や `slcand` の起動・停止が必要な変更時のみ `pkexec` 経由で `dm-tool link` を 1 回だけ起動しなければならない（SHALL）。また、変更の成否にかかわらずリンク一覧と状態を再読込し、失敗した手順名と現在状態を提示しなければならない（SHALL）。
+Linux 環境において、システムは GUI 本体を一般ユーザー権限で実行し、Netlink 操作や `slcand` の起動・停止が必要な変更時のみ `pkexec` 経由で `dm-tool link` を 1 回だけ起動しなければならない（SHALL）。また、変更の成否にかかわらずリンク一覧と状態を再読込し、失敗した手順名と現在状態を提示しなければならない（SHALL）。
 
 #### Scenario: GUI からリンク設定を変更する
 - **WHEN** 一般ユーザーで起動した GUI の Device manager からリンクの起動・停止・速度変更を実行する
@@ -36,7 +36,7 @@ Device manager は、既存リンクの状態と操作を CAN links にまとめ
 
 ### Requirement: 接続中リンク変更前のモーター安全停止
 
-システムは接続中のリンクの設定を変更する前に、対象チャネルの周期送信と送信キューを停止し、有効なモーターへ無効化指令を送って最大 0.5 秒応答を待ってからリンクを切断しなければならない（SHALL）。
+Linux 環境において、システムは接続中のリンクの設定を変更する前に、対象チャネルの周期送信と送信キューを停止し、有効なモーターへ無効化指令を送って最大 0.5 秒応答を待ってからリンクを切断しなければならない（SHALL）。
 
 #### Scenario: 運転中のモーターを停止してからリンク速度を変更する
 - **WHEN** 周期送信中または有効化状態のモーターがいるリンクに対して、Device manager から設定変更または停止を要求する
@@ -60,7 +60,7 @@ Device manager は、既存リンクの状態と操作を CAN links にまとめ
 
 ### Requirement: 仮想 CAN リンクと SLCAN 基板の管理
 
-システムは試験用の仮想 CAN リンク（vcan）の作成・削除およびシリアルポートからの SLCAN 割当・解除を提供しなければならない（SHALL）。`slcand` のプロセス番号は `/run/dm-tool` に記録し、本ツールが割り当てたプロセスのみを解除対象としなければならない（SHALL）。
+Linux 環境において、システムは試験用の仮想 CAN リンク（vcan）の作成・削除およびシリアルポートからの SLCAN 割当・解除を提供しなければならない（SHALL）。`slcand` のプロセス番号は `/run/dm-tool` に記録し、本ツールが割り当てたプロセスのみを解除対象としなければならない（SHALL）。
 
 #### Scenario: 本ツールが割り当てた SLCAN の安全な解除
 - **WHEN** 本ツール経由でシリアルポートを SLCAN として割り当て、その後解除を実行する

@@ -2,13 +2,13 @@
 
 # 開発とテスト
 
-開発環境のセットアップ、標準チェック、仮想 CAN・QEMU ゲスト・Orca アクセシビリティ・配布パッケージの各検証手順、および波形 CSV 出力形式の仕様をまとめています。
+開発環境のセットアップ、標準チェック、仮想 CAN・QEMU ゲスト・Orca 読み上げ・配布物の各検証手順、および波形 CSV 出力形式の仕様をまとめています。
 
 ---
 
 ## 開発環境と標準チェック
 
-Rust のバージョンは [mise.toml](../../mise.toml)（Rust `1.100.1`）、依存クレートは `Cargo.lock` で固定しています。C リンカーと `pkg-config` を用意し、リポジトリルートで以下の 4 コマンドを実行します。
+Rust のバージョンは [mise.toml](../../mise.toml)（Rust `1.100.1`）、依存クレートは `Cargo.lock` で固定しています。Linux では C リンカーと `pkg-config`、Windows では MSVC ビルドツールを用意し、リポジトリルートで以下を実行します。
 
 ```sh
 cargo fmt --all -- --check
@@ -17,8 +17,12 @@ cargo test --locked --workspace --all-features
 cargo build --locked --workspace --all-features
 ```
 
-> [!TIP]
-> `--no-default-features` ビルドの警告チェックも CI と同じ条件で確認したい場合は、`cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings` をあわせて実行してください。
+GUI を含まない構成を変更した場合は、`cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings` もあわせて実行してください。
+
+CI は Linux と Windows の両方で `clippy`・単体試験・ビルド・オフライン CLI の動作確認・配布物の生成と検証を行います。`--no-default-features` の `clippy` は Windows、書式の検査と QEMU ゲスト試験は Linux で実行します。
+
+> [!NOTE]
+> `gs_usb` の実機通信は CI に含まれません。電文の符号化・復号とビットタイミング計算は単体試験で検証しています。
 
 ---
 
@@ -28,9 +32,9 @@ cargo build --locked --workspace --all-features
 |---|---|---|
 | **vcan 別プロセス試験** | 2 チャネル間の FD/BRS 往復・送信エコー・分離、模擬モーター別プロセスとの読書・タイムアウト | Linux、`iproute2`、専用 `vcan` 2 本 |
 | **QEMU ゲスト試験** | ゲスト内でのリンク切断・自動再接続、仮想リンク作成/削除、擬似端末での SLCAN 割当/送受信/解除 | QEMU、カーネル・モジュール（[ci.yml](../../.github/workflows/ci.yml) 参照） |
-| **Orca 読み上げ試験（手動）** | Xvfb + D-Bus 環境でキーボードのみによる全主要画面操作と AT-SPI / Orca 発話検証 | Xvfb、D-Bus、Orca、Speech Dispatcher、eSpeak NG、PyGObject、専用 `vcan` または QEMU ゲスト |
-| **Windows CI 検証** | `windows-latest` での `clippy`（2 通り）・単体試験・オフライン CLI スモーク・`.zip` 配布物生成と展開確認 | GitHub Actions（`windows-latest`、実機 `gs_usb` 検証は含まない） |
-| **配布パッケージ検証** | Linux の `.deb` / `.rpm` / `.tar.gz` と Windows の `.zip` 生成、SHA-256 照合、導入・CLI/GUI 起動・削除 | `cargo-dist`、`nfpm`、`cargo-about`、Docker / PowerShell |
+| **Orca 読み上げ試験** | Xvfb + D-Bus 環境でキーボードのみによる全主要画面操作と AT-SPI / Orca 発話検証 | Xvfb、D-Bus、Orca、Speech Dispatcher、eSpeak NG、PyGObject、専用 `vcan` または QEMU ゲスト |
+| **Linux 配布物の検証** | `.deb` / `.rpm` / `.tar.gz` の生成、SHA-256 照合、Ubuntu / Fedora コンテナでの導入・GUI 起動・削除 | `cargo-dist`、`nfpm`、`cargo-about`、Docker |
+| **Windows 配布物の検証** | `.zip` の生成、SHA-256 照合、展開、CLI の動作確認 | Windows、PowerShell、`cargo-dist`、`cargo-about` |
 
 ### 1. 仮想 CAN（`vcan`）での別プロセス試験
 
@@ -45,19 +49,16 @@ cargo test --locked -p dm-tool --test vcan -- --ignored --exact independent_virt
 
 - **`two_channel_round_trip`**: 別プロセスが RTR 要求を受け、拡張 ID の 64 B FD+BRS フレームを返します。送信エコー・別プロセス応答・他方チャネルの無受信・Classic フレームを検査します。
 - **`separate_motor_process_and_isolated_reader`**: `dm-tool simulate`（既定 `shared` および `simulate-vcan` エイリアス）の別プロセスを起動し、準備完了通知、2 台読出、1 台の `I_BW` 変更と再読、他方の設定保持、誤 ID / RID / チャネルのタイムアウトを検査します。
-- **`independent_virtual_motors_add_stop_and_reconnect_on_vcan`**: 起動済みの専用 `vcan`（`DM_VCAN_A`）上で仮想モーター 1 台目へレジスタを書き込んだあと 2 台目を追加・停止し、停止した 2 台目の読出がタイムアウトすること、残った 1 台目が書込み済みの値を返し別クライアントからの再探索でも応答することを検査します。
+- **`independent_virtual_motors_add_stop_and_reconnect_on_vcan`**: 起動済みの専用 `vcan`（`DM_VCAN_A`）上で模擬モーター 1 台目へレジスタを書き込んだあと 2 台目を追加・停止し、停止した 2 台目の読出がタイムアウトすること、残った 1 台目が書込み済みの値を返し別クライアントからの再探索でも応答することを検査します。
 
-### 2. QEMU ゲスト試験と Orca アクセシビリティ試験
+### 2. QEMU ゲスト試験
 
-通常の CI（`push` / `pull_request` および `orca_speech` 未指定の `workflow_dispatch`）は SocketCAN・切断/再接続・SLCAN のゲスト試験のみを実行します。Orca の読み上げを GitHub Actions 上で手動実行するには、**Actions → CI → Run workflow** で **Run the Orca screen reader speech test** にチェックを入れるか、リポジトリへの書き込み権限を持つアカウントで以下を実行します。
+CI で常に実行する試験です。ローカルでは x86_64 Linux に次のものを用意します。
 
-```sh
-gh workflow run ci.yml -f orca_speech=true
-# 特定ブランチを対象にする場合
-gh workflow run ci.yml --ref <branch> -f orca_speech=true
-```
+- **コマンド**: QEMU（`qemu-system-x86`）、`busybox-static`、`iproute2`、`can-utils`、`cpio`、`zstd` / `xz`、`python3`、`binutils`（`strip`）
+- **カーネル**: 読み取り可能なカーネルイメージ（`VCAN_KERNEL`）と、同じバージョンのモジュールディレクトリ（`VCAN_MODULES`）。Ubuntu のパッケージから展開する例は [ci.yml](../../.github/workflows/ci.yml) にあります。
 
-ローカルで QEMU ゲスト試験を実行する場合は、x86_64 Linux に QEMU（`qemu-system-x86`）、`busybox-static`、`iproute2`、`can-utils`、`cpio`、モジュール展開用の `zstd` / `xz`、`python3`、`binutils`（`strip`）を用意します。読み取り可能なカーネルイメージ（`VCAN_KERNEL`）と同一バージョンのモジュールディレクトリ（`VCAN_MODULES`）を指定します（Ubuntu のパッケージから展開する例は [ci.yml](../../.github/workflows/ci.yml)）。`/dev/kvm` への読み書き権限があれば KVM で高速実行されます。`scripts/test-orca-guest.sh` は 9p・overlayfs・仮想 CAN を使い、ホスト側の読み上げ用パッケージも参照します。
+`/dev/kvm` への読み書き権限があれば KVM で高速に実行されます。
 
 ```sh
 export VCAN_KERNEL="/path/to/boot/vmlinuz-$(uname -r)"
@@ -65,14 +66,27 @@ export VCAN_MODULES="/lib/modules/$(uname -r)"
 cargo fetch --locked
 cargo build --locked --workspace --all-features
 bash scripts/test-vcan-guest.sh
-
-# 手動の読み上げ試験（専用の vcan0 はゲスト内に作成される）
-bash scripts/test-orca-guest.sh
 ```
 
-ホスト側に起動済みの専用 `vcan` リンク（例: `sudo dm-tool link add-vcan vcan0`）と読み上げ用パッケージがある場合は、QEMU を使わずホスト上で直接実行することもできます（既存バイナリを使う場合は `DM_ORCA_BIN` で指定可）。
+### 3. Orca 読み上げ試験
+
+通常の CI では実行しない手動の試験です。実行場所を次の 3 つから選べます。
+
+| 実行場所 | 前提 |
+|---|---|
+| **GitHub Actions** | リポジトリへの書き込み権限 |
+| **QEMU ゲスト** | QEMU ゲスト試験の環境と、ホスト側の読み上げ用パッケージ。`vcan0` はゲスト内に作成される |
+| **ホスト** | 起動済みの専用 `vcan` リンクと、読み上げ用パッケージ |
 
 ```sh
+# GitHub Actions（Actions → CI → Run workflow の「Run the Orca screen reader speech test」と同じ）
+gh workflow run ci.yml --ref <branch> -f orca_speech=true
+
+# QEMU ゲスト（VCAN_KERNEL と VCAN_MODULES を設定しておく）
+cargo fetch --locked
+bash scripts/test-orca-guest.sh
+
+# ホスト（DM_ORCA_BIN でビルド済みバイナリも指定可）
 cargo fetch --locked
 bash scripts/test-orca.sh
 ```
@@ -91,19 +105,19 @@ Ubuntu で使う読み上げ用パッケージは `xvfb`、`xauth`、`x11-utils`
 
 </details>
 
-### 3. 配布パッケージの構築と検証
+### 4. 配布物の生成と検証
 
 ```sh
-# 変更履歴検証
+# 変更履歴の検証
 bash packaging/test-changelog.sh
 
-# 配布アーカイブ・deb・rpm・権利表示・SHA256SUMS の生成（Linux）
+# Linux: アーカイブ・deb・rpm・権利表示・SHA256SUMS を生成し、コンテナで導入から削除までを検証
 bash packaging/build.sh dist/candidates
-
-# Ubuntu 24.04 / Fedora 44 コンテナでの導入・CLI・GUI 起動・削除検証
 bash packaging/test-distribution.sh dist/candidates
+```
 
-# Windows 配布アーカイブ（.zip）の生成と展開・CLI スモーク検証（PowerShell）
+```powershell
+# Windows: ZIP を生成し、展開と CLI の動作を検証
 pwsh -File packaging/build-windows.ps1 dist/candidates-windows
 pwsh -File packaging/test-distribution-windows.ps1 dist/candidates-windows
 ```
