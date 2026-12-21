@@ -4,9 +4,10 @@ members = ["cargo:."]
 [dist]
 cargo-dist-version = "0.34.0"
 packages = ["dm-tool"]
-targets = ["x86_64-unknown-linux-gnu"]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 features = ["gui"]
 unix-archive = ".tar.gz"
+windows-archive = ".zip"
 checksum = "sha256"
 source-tarball = false
 auto-includes = false

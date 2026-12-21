@@ -82,7 +82,19 @@ jobs:
           path: dist/assets
           github-token: ${{ github.token }}
           run-id: ${{ github.event.workflow_run.id }}
-      - run: cd dist/assets && sha256sum -c SHA256SUMS
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: distribution-windows
+          path: dist/assets-windows
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+      - run: |
+          set -euo pipefail
+          (cd dist/assets && sha256sum -c SHA256SUMS)
+          (cd dist/assets-windows && tr -d '\r' < SHA256SUMS.windows | sha256sum -c -)
+          cp dist/assets-windows/*.zip dist/assets/
+          tr -d '\r' < dist/assets-windows/SHA256SUMS.windows >> dist/assets/SHA256SUMS
+          (cd dist/assets && sha256sum -c SHA256SUMS)
       - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b
         with:
           command: release
@@ -134,3 +146,18 @@ jobs:
           VERSION: ${{ needs.publish.outputs.version }}
           ROUTE: ${{ matrix.route }}
         run: bash packaging/test-install.sh
+
+  install-windows:
+    needs: publish
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - env:
+          VERSION: ${{ needs.publish.outputs.version }}
+        shell: pwsh
+        run: pwsh -File packaging/test-install-windows.ps1
