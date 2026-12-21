@@ -219,6 +219,7 @@ impl Panel {
                 Err(e) => format!("Failed: EDS not read from {node} · {e}"),
             },
             Reply::Pdo(node, pdo, result) => self.pdo.finish_read(node, pdo, result),
+            #[cfg(target_os = "linux")]
             Reply::Disabled(acknowledged) => {
                 for node in acknowledged {
                     self.driven.remove(&node);

@@ -1,6 +1,6 @@
 use can::{ExtendedId, Frame, Id};
 use clap::ValueEnum;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::time::Duration;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -61,7 +61,7 @@ pub fn frame(width: Width, id: &str, kind: Kind, length: u8, hex: &str) -> Resul
     .map_err(|e| e.to_string())
 }
 
-#[cfg(any(target_os = "linux", feature = "gui"))]
+#[cfg(any(target_os = "linux", target_os = "windows", feature = "gui"))]
 fn row(width: &str, id: &str, kind: &str, length: &str, hex: &str) -> Result<Frame, String> {
     frame(
         Width::from_str(width, false).map_err(|_| "ID width must be std or ext")?,
@@ -72,7 +72,7 @@ fn row(width: &str, id: &str, kind: &str, length: &str, hex: &str) -> Result<Fra
     )
 }
 
-#[cfg(any(target_os = "linux", feature = "gui"))]
+#[cfg(any(target_os = "linux", target_os = "windows", feature = "gui"))]
 pub fn queue(text: &str) -> Result<Vec<Frame>, String> {
     let mut frames = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -91,12 +91,16 @@ pub fn queue(text: &str) -> Result<Vec<Frame>, String> {
     Ok(frames)
 }
 
-#[cfg(target_os = "linux")]
-pub fn send_queue(name: &str, path: &str, count: u32, interval: Duration) -> Result<(), String> {
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn send_queue_on(
+    bus: &mut can::Connection,
+    path: &str,
+    count: u32,
+    interval: Duration,
+) -> Result<(), String> {
     use can::Channel;
     use std::time::Instant;
     let frames = queue(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
-    let mut bus = can::Connection::open_name(name).map_err(|e| e.to_string())?;
     for (i, frame) in frames.iter().enumerate() {
         bus.validate_transmit(frame)
             .map_err(|e| format!("row {}: {e}", i + 1))?;

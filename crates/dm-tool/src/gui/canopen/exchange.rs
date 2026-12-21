@@ -12,6 +12,7 @@ pub(in crate::gui) enum Request {
     Write(Node, Vec<(u16, u8, Vec<u8>)>),
     /// Upload 0x1021 Store EDS.
     ReadEds(Node),
+    #[cfg(target_os = "linux")]
     DisableMotors(Vec<Node>),
     ReadPdo(Node, Pdo),
     ApplyPdo(Node, Pdo, PdoConfig),
@@ -28,6 +29,7 @@ pub(in crate::gui) enum Reply {
     },
     Eds(Node, Result<Dictionary, String>),
     Pdo(Node, Pdo, Result<(PdoConfig, u32), PdoError>),
+    #[cfg(target_os = "linux")]
     Disabled(Vec<Node>),
     Applied {
         node: Node,
@@ -44,6 +46,7 @@ impl Request {
             Self::Read(..) => "Reading over SDO",
             Self::Write(..) => "Writing over SDO",
             Self::ReadEds(_) => "Reading the EDS from the node",
+            #[cfg(target_os = "linux")]
             Self::DisableMotors(_) => "Disabling CANopen motors",
             Self::ReadPdo(..) => "Reading the PDO mapping",
             Self::ApplyPdo(..) => "Applying the PDO mapping",
@@ -97,6 +100,7 @@ pub(in crate::gui) fn execute<C: Channel>(
                 });
             Reply::Eds(node, result)
         }
+        #[cfg(target_os = "linux")]
         Request::DisableMotors(nodes) => {
             let timeout = std::time::Duration::from_millis(450) / nodes.len().max(1) as u32;
             let acknowledged = nodes

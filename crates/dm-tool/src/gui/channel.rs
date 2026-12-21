@@ -449,6 +449,7 @@ impl Channel {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub fn enabled_since(&self, motor: Motor, since: Duration) -> bool {
         self.waveform
             .last(motor)
@@ -457,6 +458,7 @@ impl Channel {
 
     /// Stop what this channel transmits and the motors it drives. Returns
     /// the motors asked to stop.
+    #[cfg(target_os = "linux")]
     pub fn stop_all(&mut self) -> Vec<Motor> {
         self.transmit(Transmit::Periodic(None));
         self.transmit(Transmit::Queue(queue::Action::Stop));

@@ -61,11 +61,42 @@ fn help_matches_the_installed_features_and_subcommand() {
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap()
     };
-    assert_eq!(
-        help(&["--help"])
+    let root_help = help(&["--help"]);
+    let has_cmd = |name: &str| {
+        root_help
             .lines()
-            .any(|s| s.trim_start().starts_with("gui ")),
-        cfg!(feature = "gui")
+            .any(|s| s.trim_start().starts_with(&format!("{name} ")))
+    };
+    assert_eq!(has_cmd("gui"), cfg!(feature = "gui"));
+    for common in [
+        "feedback",
+        "read-register",
+        "preview-frame",
+        "interfaces",
+        "discover",
+        "read",
+        "write",
+        "save",
+        "send",
+        "queue",
+    ] {
+        assert_eq!(
+            has_cmd(common),
+            cfg!(any(target_os = "linux", target_os = "windows"))
+                || matches!(common, "feedback" | "read-register" | "preview-frame"),
+            "unexpected presence of {common} in --help"
+        );
+    }
+    for linux_only in ["link", "simulate"] {
+        assert_eq!(
+            has_cmd(linux_only),
+            cfg!(target_os = "linux"),
+            "unexpected presence of {linux_only} in --help"
+        );
+    }
+    assert_eq!(
+        has_cmd("desktop"),
+        cfg!(all(target_os = "linux", feature = "gui"))
     );
     let feedback = help(&["feedback", "--help"]);
     assert!(feedback.contains("ESC_ID:MASTER_ID"));

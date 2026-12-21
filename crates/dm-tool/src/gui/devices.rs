@@ -2,19 +2,18 @@ use super::{
     Device,
     appearance::{self, icon},
 };
-use crate::device_manager::{
-    self, Action, SLCAN_RATES,
-    timing::{self, Limits, Timing},
-};
+#[cfg(target_os = "linux")]
+use crate::device_manager::{self, Action, SLCAN_RATES};
+use can::timing::{self, Limits, Timing};
 use eframe::egui;
-use std::{
-    collections::HashMap,
-    sync::mpsc::{self, Receiver, TryRecvError},
-};
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const RATES: [u32; 5] = [125_000, 250_000, 500_000, 800_000, 1_000_000];
 const DATA_RATES: [u32; 4] = [1_000_000, 2_000_000, 4_000_000, 5_000_000];
 
+#[cfg(target_os = "linux")]
 struct Job {
     action: Action,
     result: Receiver<Result<(), String>>,
@@ -56,6 +55,17 @@ fn rate_value(rate: f64) -> String {
     }
 }
 
+fn check_timing(timing: &Timing, limits: &Limits, clock: u32) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        timing.check(limits, clock)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        timing.check_hardware(limits, clock)
+    }
+}
+
 impl Phase {
     fn show_timing(&mut self, timing: Timing, clock: u32) {
         self.bitrate = rate_value(timing.bitrate(clock));
@@ -74,7 +84,7 @@ impl Phase {
         match current {
             Some(timing) => {
                 self.show_timing(timing, clock);
-                self.result = Some(timing.check(limits, clock).map(|()| timing));
+                self.result = Some(check_timing(&timing, limits, clock).map(|()| timing));
             }
             None => {
                 self.bitrate = bitrate.to_string();
@@ -118,7 +128,7 @@ impl Phase {
             phase_seg2,
             sjw,
         };
-        let result = timing.check(limits, clock).map(|()| timing);
+        let result = check_timing(&timing, limits, clock).map(|()| timing);
         if result.is_ok() {
             self.show_timing(timing, clock);
         }
@@ -142,6 +152,7 @@ fn timing_text(timing: Timing, clock: u32) -> String {
     )
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq)]
 enum Driver {
     GsUsb,
@@ -149,6 +160,7 @@ enum Driver {
     Vcan,
 }
 
+#[cfg(target_os = "linux")]
 pub(super) struct Manager {
     driver: Driver,
     job: Option<Job>,
@@ -158,6 +170,7 @@ pub(super) struct Manager {
     slcan: String,
     slcan_rate: u32,
 }
+#[cfg(target_os = "linux")]
 impl Default for Manager {
     fn default() -> Self {
         Self {
@@ -191,12 +204,14 @@ fn rate_box(ui: &mut egui::Ui, label: &str, id: &str, value: &mut u32, rates: &[
     });
 }
 
+#[cfg(target_os = "linux")]
 fn name_edit(ui: &mut egui::Ui, label: &str, value: &mut String) {
     let label = ui.label(label);
     ui.add(egui::TextEdit::singleline(value).desired_width(120.))
         .labelled_by(label.id);
 }
 
+#[cfg(target_os = "linux")]
 impl Manager {
     pub fn start(&mut self, action: Action, context: egui::Context) {
         let (tx, result) = mpsc::channel();
@@ -410,6 +425,7 @@ impl Manager {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Rates {
     fn request(&self, name: String) -> Option<Action> {
         if !self.manual {
@@ -432,6 +448,154 @@ impl Rates {
             timing: Some(self.phases[0].timing()?),
             data_timing,
         })
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Rates {
+    fn open_config(&self) -> Option<can::gs_usb::OpenConfig> {
+        if !self.manual {
+            return Some(can::gs_usb::OpenConfig {
+                bitrate: self.nominal,
+                data_bitrate: self.data,
+                timing: None,
+                data_timing: None,
+            });
+        }
+        let nominal = self.phases[0].timing()?;
+        let data_timing = match self.data {
+            Some(_) => Some(self.phases[1].timing()?),
+            None => None,
+        };
+        Some(can::gs_usb::OpenConfig {
+            bitrate: self.nominal,
+            data_bitrate: None,
+            timing: Some(nominal),
+            data_timing,
+        })
+    }
+
+    fn effective_bitrates(&self, clock: Option<u32>) -> (Option<u32>, Option<u32>) {
+        if !self.manual {
+            return (Some(self.nominal), self.data);
+        }
+        let rate = |t: Option<Timing>| clock.and_then(|c| t.map(|t| t.bitrate(c).round() as u32));
+        (
+            rate(self.phases[0].timing()).or(Some(self.nominal)),
+            self.data.and_then(|_| rate(self.phases[1].timing())),
+        )
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+pub(super) struct Manager {
+    rates: HashMap<String, Rates>,
+}
+
+#[cfg(target_os = "windows")]
+impl Manager {
+    fn rates_for(&mut self, device: &Device) -> &mut Rates {
+        self.rates
+            .entry(device.name.clone())
+            .or_insert_with(|| Rates {
+                nominal: device.bitrate.unwrap_or(1_000_000),
+                data: device.data_bitrate,
+                manual: false,
+                phases: Default::default(),
+            })
+    }
+
+    pub fn open_config(&mut self, device: &Device) -> Option<can::gs_usb::OpenConfig> {
+        self.rates_for(device).open_config()
+    }
+
+    pub fn effective_bitrates(&mut self, device: &Device) -> (Option<u32>, Option<u32>) {
+        let clock = device.timing.as_ref().and_then(|t| t.clock);
+        self.rates_for(device).effective_bitrates(clock)
+    }
+
+    /// Bitrate, optional CAN FD data rate, and manual bit timing shown in the
+    /// connection bar before opening a Windows `gs_usb` channel.
+    pub fn show_connection_settings(&mut self, ui: &mut egui::Ui, device: &Device) {
+        let rates = self.rates_for(device);
+        ui.push_id(("win_open", &device.name), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if !rates.manual {
+                    rate_box(ui, "Bit rate", "win_nominal", &mut rates.nominal, &RATES);
+                }
+                if device.fd_supported == Some(true) {
+                    let mut fd = rates.data.is_some();
+                    if ui.checkbox(&mut fd, "CAN FD data").changed() {
+                        rates.data = fd.then_some(5_000_000);
+                        rates.phases[1] = Phase::default();
+                    }
+                    if !rates.manual
+                        && let Some(data) = &mut rates.data
+                    {
+                        rate_box(ui, "Data bit rate", "win_data", data, &DATA_RATES);
+                    }
+                } else {
+                    rates.data = None;
+                }
+            });
+            timing_form(ui, device, rates);
+        });
+    }
+
+    /// Windows Device manager page: lists detected `gs_usb` channels, reported
+    /// clocks and bit timing limits, and WinUSB driver guidance.
+    pub fn show(&mut self, ui: &mut egui::Ui, devices: &[Device]) {
+        ui.label(
+            "Windows connects directly to gs_usb adapters (CANable / candleLight) via WinUSB. \
+             Select the bit rate in the connection bar before pressing Connect.",
+        );
+        if devices.is_empty() {
+            ui.label("No gs_usb adapters found. Connect an adapter and refresh.");
+        }
+        for device in devices {
+            ui.push_id(&device.name, |ui| {
+                appearance::group(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&device.name);
+                        let (badge, state) = if device.up {
+                            (icon::CHECK_CIRCLE, "Ready")
+                        } else {
+                            (icon::CIRCLE_DASHED, "Unavailable")
+                        };
+                        ui.label(format!("{badge} {state}"));
+                        ui.label(device.driver.as_deref().unwrap_or("unknown driver"));
+                        if device.fd_supported == Some(true) {
+                            ui.label("CAN FD");
+                        } else if device.up {
+                            ui.label("Classic CAN");
+                        }
+                    });
+                    if let Some(identity) = &device.identity {
+                        ui.label(format!("USB: {identity}"));
+                    }
+                    if let Some(reported) = &device.timing {
+                        if let Some(clock) = reported.clock {
+                            ui.label(format!("Clock: {} MHz", f64::from(clock) / 1e6));
+                        }
+                        if let Some(limits) = &reported.limits {
+                            ui.label(format!("Arbitration limits: {limits}"));
+                        }
+                        if let Some(limits) = &reported.data_limits {
+                            ui.label(format!("Data limits: {limits}"));
+                        }
+                    }
+                    if let Some(err) = &device.probe_error {
+                        ui.colored_label(appearance::ERROR, err);
+                    }
+                });
+            });
+        }
+        ui.separator();
+        ui.label(
+            "If an adapter appears as Unavailable, assign the WinUSB driver with Zadig \
+             and close other tools using the adapter.",
+        );
     }
 }
 
@@ -577,30 +741,47 @@ mod tests {
         phase.bitrate = "250000".into();
         phase.calculate_segments(clock, &limits);
         assert_eq!(phase.timing().unwrap().brp, 12);
-        let mut rates = Rates {
-            nominal: 1_000_000,
-            data: Some(5_000_000),
-            manual: true,
-            phases: [phase, Phase::default()],
-        };
-        assert_eq!(
-            rates.request("can0".into()),
-            None,
-            "the data phase is missing"
-        );
-        rates.data = None;
-        let Some(Action::Up {
-            timing,
-            data_timing,
-            bitrate,
-            ..
-        }) = rates.request("can0".into())
-        else {
-            panic!()
-        };
-        assert_eq!(
-            (timing.unwrap().brp, data_timing, bitrate),
-            (12, None, None)
-        );
+        #[cfg(target_os = "linux")]
+        {
+            let mut rates = Rates {
+                nominal: 1_000_000,
+                data: Some(5_000_000),
+                manual: true,
+                phases: [phase, Phase::default()],
+            };
+            assert_eq!(
+                rates.request("can0".into()),
+                None,
+                "the data phase is missing"
+            );
+            rates.data = None;
+            let Some(Action::Up {
+                timing,
+                data_timing,
+                bitrate,
+                ..
+            }) = rates.request("can0".into())
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (timing.unwrap().brp, data_timing, bitrate),
+                (12, None, None)
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut rates = Rates {
+                nominal: 1_000_000,
+                data: Some(5_000_000),
+                manual: true,
+                phases: [phase, Phase::default()],
+            };
+            assert_eq!(rates.open_config(), None, "the data phase is missing");
+            rates.data = None;
+            let cfg = rates.open_config().unwrap();
+            assert_eq!(cfg.timing.unwrap().brp, 12);
+            assert!(cfg.data_timing.is_none());
+        }
     }
 }

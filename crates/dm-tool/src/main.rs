@@ -58,6 +58,43 @@ impl MotorArgs {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[derive(Args)]
+struct OpenArgs {
+    /// Bit rate in bit/s for opening a Windows gs_usb channel.
+    #[cfg(target_os = "windows")]
+    #[arg(long, default_value_t = 1_000_000, value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
+    bitrate: u32,
+    /// Data phase bit rate in bit/s (enables CAN FD on supported gs_usb adapters).
+    #[cfg(target_os = "windows")]
+    #[arg(long, conflicts_with = "timing", value_parser = clap::value_parser!(u32).range(1..=8_000_000))]
+    data_bitrate: Option<u32>,
+    /// Arbitration bit timing in time quanta instead of --bitrate.
+    #[cfg(target_os = "windows")]
+    #[arg(long, value_name = "brp=N,prop-seg=N,phase-seg1=N,phase-seg2=N,sjw=N")]
+    timing: Option<can::timing::Timing>,
+    /// Data phase bit timing (enables CAN FD on supported gs_usb adapters).
+    #[cfg(target_os = "windows")]
+    #[arg(
+        long,
+        requires = "timing",
+        value_name = "brp=N,prop-seg=N,phase-seg1=N,phase-seg2=N,sjw=N"
+    )]
+    data_timing: Option<can::timing::Timing>,
+}
+
+#[cfg(target_os = "windows")]
+impl OpenArgs {
+    fn to_config(&self) -> can::gs_usb::OpenConfig {
+        can::gs_usb::OpenConfig {
+            bitrate: self.bitrate,
+            data_bitrate: self.data_bitrate,
+            timing: self.timing,
+            data_timing: self.data_timing,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Decode a captured status frame without opening a CAN interface.
@@ -101,7 +138,7 @@ enum Command {
         #[command(subcommand)]
         action: desktop::Action,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     /// List CAN interfaces and their capabilities.
     #[command(after_help = "Example: dm-tool interfaces --details")]
     Interfaces {
@@ -128,7 +165,7 @@ enum Command {
         #[arg(value_enum, default_value = "shared")]
         profile: simulator::Profile,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     /// Send one frame.
     #[command(
         alias = "send-vcan",
@@ -139,8 +176,10 @@ enum Command {
         name: String,
         #[command(flatten)]
         frame: FrameArgs,
+        #[command(flatten)]
+        open: OpenArgs,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     /// Send the frames listed in a file.
     #[command(
         alias = "queue-vcan",
@@ -157,15 +196,19 @@ enum Command {
         /// Delay between frames in milliseconds (1 to 60000).
         #[arg(value_parser = clap::value_parser!(u64).range(1..=60000))]
         interval_ms: u64,
+        #[command(flatten)]
+        open: OpenArgs,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     /// Find motors with the IDs 00 to 7F.
     #[command(after_help = "Example: dm-tool discover can0")]
     Discover {
         /// CAN link name.
         name: String,
+        #[command(flatten)]
+        open: OpenArgs,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     /// Read one register.
     #[command(
         alias = "read-vcan",
@@ -179,8 +222,10 @@ enum Command {
         /// Register ID (hex).
         #[arg(value_parser = register_id)]
         rid: u8,
+        #[command(flatten)]
+        open: OpenArgs,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     /// Write one register and read it back.
     #[command(after_help = "Example: dm-tool write can0 01 00 18 1500")]
     Write {
@@ -194,8 +239,10 @@ enum Command {
         /// New value (decimal).
         #[arg(allow_negative_numbers = true)]
         value: String,
+        #[command(flatten)]
+        open: OpenArgs,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     /// Store all registers so that they survive a power cycle.
     #[command(after_help = "Example: dm-tool save can0 01 00")]
     Save {
@@ -203,6 +250,8 @@ enum Command {
         name: String,
         #[command(flatten)]
         motor: MotorArgs,
+        #[command(flatten)]
+        open: OpenArgs,
     },
 }
 
@@ -252,10 +301,26 @@ fn value_text(rid: u8, raw: [u8; 4]) -> String {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn open_bus(name: &str, open: &OpenArgs) -> Result<can::Connection, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = open;
+        can::Connection::open_name(name).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        can::Connection::open_name_with(name, &open.to_config()).map_err(|e| e.to_string())
+    }
+}
+
 /// Motors on a virtual link are other processes on this host.
-#[cfg(target_os = "linux")]
-fn controller(name: &str) -> Result<dm_motor::Controller<can::Connection>, String> {
-    let bus = can::Connection::open_name(name).map_err(|e| e.to_string())?;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn controller(
+    name: &str,
+    open: &OpenArgs,
+) -> Result<dm_motor::Controller<can::Connection>, String> {
+    let bus = open_bus(name, open)?;
     Ok(if bus.interface().virtual_can {
         dm_motor::Controller::simulated(bus)
     } else {
@@ -319,23 +384,27 @@ fn inspect(command: &Command) -> Result<(), String> {
             );
             Ok(())
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         Command::Queue {
             name,
             path,
             count,
             interval_ms,
-        } => raw::send_queue(
-            name,
-            path,
-            *count,
-            std::time::Duration::from_millis(*interval_ms),
-        ),
-        #[cfg(target_os = "linux")]
-        Command::Send { name, frame } => {
+            open,
+        } => {
+            let mut bus = open_bus(name, open)?;
+            raw::send_queue_on(
+                &mut bus,
+                path,
+                *count,
+                std::time::Duration::from_millis(*interval_ms),
+            )
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        Command::Send { name, frame, open } => {
             use can::Channel;
             let frame = frame.frame()?;
-            let mut bus = can::Connection::open_name(name).map_err(|e| e.to_string())?;
+            let mut bus = open_bus(name, open)?;
             bus.send(
                 &frame,
                 std::time::Instant::now() + std::time::Duration::from_millis(200),
@@ -348,9 +417,9 @@ fn inspect(command: &Command) -> Result<(), String> {
         Command::Simulate { name, profile } => {
             simulator::serve(name, *profile).map_err(|e| e.to_string())
         }
-        #[cfg(target_os = "linux")]
-        Command::Discover { name } => {
-            let mut bus = controller(name)?;
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        Command::Discover { name, open } => {
+            let mut bus = controller(name, open)?;
             let local_peers = bus.channel().interface().virtual_can;
             let scan = dm_motor::Discovery::scan(bus.channel(), local_peers, |_| {})
                 .map_err(|e| e.to_string())?;
@@ -371,32 +440,38 @@ fn inspect(command: &Command) -> Result<(), String> {
             }
             Ok(())
         }
-        #[cfg(target_os = "linux")]
-        Command::Read { name, motor, rid } => {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        Command::Read {
+            name,
+            motor,
+            rid,
+            open,
+        } => {
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
-            let value = controller(name)?
+            let value = controller(name, open)?
                 .read(motor.motor().read(*rid), deadline, |_| {})
                 .map_err(|e| e.to_string())?;
             println!("{}", value_text(*rid, value));
             Ok(())
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         Command::Write {
             name,
             motor,
             rid,
             value,
+            open,
         } => {
             let write = dm_motor::RegisterWrite::parse(*rid, value).map_err(|e| e.to_string())?;
-            controller(name)?
+            controller(name, open)?
                 .write(motor.motor(), write, |_| {})
                 .map_err(|e| e.to_string())?;
             println!("{}", value_text(*rid, write.raw()));
             Ok(())
         }
-        #[cfg(target_os = "linux")]
-        Command::Save { name, motor } => {
-            controller(name)?
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        Command::Save { name, motor, open } => {
+            controller(name, open)?
                 .save(motor.motor(), |_| {})
                 .map_err(|e| e.to_string())?;
             println!("Saved");
@@ -408,7 +483,7 @@ fn inspect(command: &Command) -> Result<(), String> {
         Command::Desktop { action } => desktop::run(action),
         #[cfg(target_os = "linux")]
         Command::Link { action } => device_manager::run(action),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         Command::Interfaces { details } => {
             for link in can::interfaces().map_err(|e| e.to_string())? {
                 print!(
@@ -429,6 +504,18 @@ fn inspect(command: &Command) -> Result<(), String> {
                         rate(link.bitrate),
                         rate(link.data_bitrate)
                     );
+                    #[cfg(target_os = "windows")]
+                    {
+                        if let Some(driver) = &link.driver {
+                            print!(" driver={driver}");
+                        }
+                        if let Some(identity) = &link.identity {
+                            print!(" identity=\"{identity}\"");
+                        }
+                        if let Some(err) = &link.probe_error {
+                            print!(" error=\"{err}\"");
+                        }
+                    }
                 }
                 println!();
             }
@@ -466,6 +553,60 @@ fn main() -> ExitCode {
             eprintln!("{err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn windows_cli_parses_open_args_and_excludes_linux_only_subcommands() {
+        let parsed = Cli::try_parse_from(["dm-tool", "discover", "gsusb0"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Discover { ref name, ref open }
+                if name == "gsusb0"
+                    && open.bitrate == 1_000_000
+                    && open.data_bitrate.is_none()
+                    && open.timing.is_none()
+        ));
+
+        let with_fd = Cli::try_parse_from([
+            "dm-tool",
+            "discover",
+            "gsusb0",
+            "--bitrate",
+            "500000",
+            "--data-bitrate",
+            "2000000",
+        ])
+        .unwrap();
+        assert!(matches!(
+            with_fd.command,
+            Command::Discover { ref open, .. }
+                if open.bitrate == 500_000 && open.data_bitrate == Some(2_000_000)
+        ));
+
+        let with_timing = Cli::try_parse_from([
+            "dm-tool",
+            "read",
+            "gsusb0",
+            "01",
+            "00",
+            "0E",
+            "--timing",
+            "brp=3,prop-seg=6,phase-seg1=7,phase-seg2=2,sjw=1",
+        ])
+        .unwrap();
+        assert!(matches!(
+            with_timing.command,
+            Command::Read { ref open, .. } if open.timing.is_some()
+        ));
+
+        assert!(Cli::try_parse_from(["dm-tool", "link", "up", "can0"]).is_err());
+        assert!(Cli::try_parse_from(["dm-tool", "simulate", "vcan0"]).is_err());
+        assert!(Cli::try_parse_from(["dm-tool", "desktop", "install"]).is_err());
     }
 }
 

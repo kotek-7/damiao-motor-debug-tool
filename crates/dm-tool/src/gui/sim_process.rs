@@ -63,7 +63,7 @@ impl SimulatorManager {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn with_spawner(
         ready_timeout: Duration,
         spawner: impl Fn(&str, Profile) -> std::io::Result<Child> + 'static,
@@ -94,7 +94,7 @@ impl SimulatorManager {
         self.running.get(vcan).map(|entry| entry.profile)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn pid(&mut self, vcan: &str) -> Option<u32> {
         self.reap_exited();
         self.running.get(vcan).map(|entry| entry.child.id())

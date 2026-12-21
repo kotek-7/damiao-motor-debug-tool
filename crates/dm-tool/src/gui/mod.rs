@@ -2,7 +2,7 @@ mod analyzer;
 mod appearance;
 mod canopen;
 mod channel;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod devices;
 mod drive;
 mod maintenance;
@@ -120,6 +120,7 @@ struct LinkChange {
     deadline: Instant,
 }
 /// None marks what the operating system does not report.
+#[derive(Clone)]
 struct Device {
     name: String,
     index: u32,
@@ -130,11 +131,14 @@ struct Device {
     bitrate: Option<u32>,
     data_bitrate: Option<u32>,
     fd_supported: Option<bool>,
+    #[cfg(target_os = "linux")]
     attached_slcan: bool,
     /// The USB device that provides the link.
     identity: Option<String>,
-    #[cfg(target_os = "linux")]
-    timing: Option<device_manager::Reported>,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    timing: Option<can::timing::Reported>,
+    #[cfg(target_os = "windows")]
+    probe_error: Option<String>,
 }
 /// The index of the running link with this name, provided by the same
 /// USB device when that was known.
@@ -158,11 +162,12 @@ struct App {
     adding: bool,
     page: Page,
     devices: Vec<Device>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     manager: devices::Manager,
     #[cfg(target_os = "linux")]
     link_change: Option<LinkChange>,
     /// Reported together with the result of the link change.
+    #[cfg(target_os = "linux")]
     unconfirmed_stop: Option<String>,
     channels: Vec<Channel>,
     /// The channel whose motor and pages are shown.
@@ -200,10 +205,11 @@ impl App {
             adding: false,
             page: Page::Registers,
             devices: vec![],
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             manager: Default::default(),
             #[cfg(target_os = "linux")]
             link_change: None,
+            #[cfg(target_os = "linux")]
             unconfirmed_stop: None,
             channels: vec![],
             focus: None,
@@ -283,9 +289,65 @@ impl App {
                 self.source.clear();
             }
         }
+        #[cfg(target_os = "windows")]
+        match can::interfaces() {
+            Ok(links) => {
+                let selected_index = self.source_index();
+                self.devices = links
+                    .into_iter()
+                    .map(|i| {
+                        let label = if !i.up {
+                            format!("{} (unavailable)", i.name)
+                        } else if i.fd {
+                            format!("{} · FD", i.name)
+                        } else {
+                            i.name.clone()
+                        };
+                        let rate = |v: Option<u64>| v.and_then(|v| u32::try_from(v).ok());
+                        Device {
+                            virtual_can: false,
+                            driver: i.driver,
+                            bitrate: rate(i.bitrate),
+                            data_bitrate: rate(i.data_bitrate),
+                            fd_supported: Some(i.fd),
+                            identity: i.identity,
+                            timing: i.timing,
+                            probe_error: i.probe_error,
+                            name: i.name,
+                            index: i.index,
+                            up: i.up,
+                            label,
+                        }
+                    })
+                    .collect();
+                if !self.devices.iter().any(|d| {
+                    d.name == self.source && d.up && selected_index.is_none_or(|old| old == d.index)
+                }) {
+                    self.source.clear();
+                }
+            }
+            Err(e) => {
+                self.status = format!("Device listing failed: {e}");
+                self.devices.clear();
+                self.source.clear();
+            }
+        }
     }
-    fn can_connect(&self) -> bool {
-        !self.source.trim().is_empty() && !self.channels.iter().any(|c| c.name == self.source)
+    fn can_connect(&mut self) -> bool {
+        let named =
+            !self.source.trim().is_empty() && !self.channels.iter().any(|c| c.name == self.source);
+        #[cfg(target_os = "windows")]
+        {
+            if !named {
+                return false;
+            }
+            let Some(device) = self.devices.iter().find(|d| d.name == self.source).cloned() else {
+                return false;
+            };
+            device.up && self.manager.open_config(&device).is_some()
+        }
+        #[cfg(not(target_os = "windows"))]
+        named
     }
     /// A connected channel on a running virtual link, where virtual motors
     /// can be started like powering a motor on a real bus.
@@ -340,6 +402,25 @@ impl App {
             return;
         }
         let name = self.source.clone();
+        #[cfg(target_os = "windows")]
+        let (link, selected_bitrates) = {
+            let Some(device) = self.devices.iter().find(|d| d.name == name).cloned() else {
+                return;
+            };
+            let Some(config) = self.manager.open_config(&device) else {
+                return;
+            };
+            let rates = self.manager.effective_bitrates(&device);
+            (
+                Link::Interface {
+                    name: name.clone(),
+                    index: Some(device.index),
+                    config,
+                },
+                rates,
+            )
+        };
+        #[cfg(not(target_os = "windows"))]
         let link = Link::Interface {
             name: name.clone(),
             index: self.source_index(),
@@ -351,6 +432,10 @@ impl App {
         self.next_id += 1;
         let channel = Channel::open(id, name, link, self.epoch);
         self.open_channel(channel);
+        #[cfg(target_os = "windows")]
+        if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
+            c.bitrates = selected_bitrates;
+        }
     }
     /// Keep the traffic of the previous session apart from the new one.
     fn start_session(&mut self) {
@@ -422,6 +507,7 @@ impl App {
             let found = returned(&self.devices, &c.name, c.identity.as_deref());
             let was_present = std::mem::replace(&mut waiting.present, found.is_some());
             if let Some(index) = found.filter(|_| !was_present) {
+                #[cfg(target_os = "linux")]
                 if let Some(device) = self.devices.iter().find(|d| d.index == index) {
                     c.bitrates = (device.bitrate, device.data_bitrate);
                 }
@@ -691,6 +777,15 @@ impl App {
         }
         if self.channels.is_empty() || self.adding {
             ui.horizontal_wrapped(|ui| self.choose_source(ui));
+            #[cfg(target_os = "windows")]
+            if let Some(device) = self
+                .devices
+                .iter()
+                .find(|d| d.name == self.source && d.up)
+                .cloned()
+            {
+                self.manager.show_connection_settings(ui, &device);
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if !self.channels.is_empty()
@@ -714,6 +809,10 @@ impl App {
                 if let Some(identity) = &d.identity {
                     response = response.on_hover_text(identity);
                 }
+                #[cfg(target_os = "windows")]
+                if let Some(err) = &d.probe_error {
+                    response = response.on_disabled_hover_text(err);
+                }
                 if response.clicked() {
                     self.source = d.name.clone();
                 }
@@ -723,7 +822,11 @@ impl App {
             self.refresh_devices();
         }
         let ready = self.can_connect();
-        if appearance::button(ui, ready, icon::PLUGS_CONNECTED, "Connect").clicked() {
+        let connect = appearance::button(ui, ready, icon::PLUGS_CONNECTED, "Connect");
+        #[cfg(target_os = "windows")]
+        let connect = connect
+            .on_disabled_hover_text("Select an available gs_usb adapter and valid bit timing");
+        if connect.clicked() {
             self.connect();
         }
         if self.adding && appearance::icon_button(ui, true, icon::X, "Close link chooser").clicked()
@@ -998,6 +1101,18 @@ impl App {
             None => self.manager.start(action, ui.ctx().clone()),
         }
     }
+    #[cfg(target_os = "windows")]
+    fn manage_devices(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("gs_usb adapters");
+            if appearance::icon_button(ui, true, icon::ARROWS_CLOCKWISE, "Refresh gs_usb adapters")
+                .clicked()
+            {
+                self.refresh_devices();
+            }
+        });
+        self.manager.show(ui, &self.devices);
+    }
     fn display_options(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Display zoom");
@@ -1174,7 +1289,7 @@ impl eframe::App for App {
                                 Page::Devices,
                                 icon::USB,
                                 "Device manager",
-                                cfg!(target_os = "linux"),
+                                cfg!(any(target_os = "linux", target_os = "windows")),
                             ),
                             (Page::Reference, icon::BOOK_OPEN_TEXT, "Reference", true),
                             (Page::Display, icon::TEXT_AA, "Display", true),
@@ -1201,7 +1316,7 @@ impl eframe::App for App {
                         }
                         Page::Drive => self.drive(ui),
                         Page::Traffic => self.traffic(ui),
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", target_os = "windows"))]
                         Page::Devices => self.manage_devices(ui),
                         Page::Reference => self.reference_page(ui),
                         Page::Display => self.display_options(ui),
@@ -1319,7 +1434,7 @@ fn normal_launch_waits_for_an_interface() {
     assert!(app.channels.is_empty());
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn test_device(name: &str, index: u32, virtual_can: bool, up: bool) -> Device {
     Device {
         name: name.into(),
@@ -1333,8 +1448,10 @@ fn test_device(name: &str, index: u32, virtual_can: bool, up: bool) -> Device {
         fd_supported: None,
         attached_slcan: false,
         identity: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         timing: None,
+        #[cfg(target_os = "windows")]
+        probe_error: None,
     }
 }
 
@@ -1450,7 +1567,7 @@ fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
     }
 }
 /// Connect the chosen source and discover on the new channel.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn discover(app: &mut App) -> u32 {
     app.connect();
     discover_focused(app)
@@ -1607,10 +1724,13 @@ fn a_lost_link_is_reopened_only_when_it_returns() {
         bitrate: None,
         data_bitrate: None,
         fd_supported: None,
+        #[cfg(target_os = "linux")]
         attached_slcan: false,
         identity: identity.map(str::to_owned),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         timing: None,
+        #[cfg(target_os = "windows")]
+        probe_error: None,
     };
     let usb = Some("1d50:606f serial A");
     assert_eq!(returned(&[device(true, usb)], "can0", usb), Some(7));

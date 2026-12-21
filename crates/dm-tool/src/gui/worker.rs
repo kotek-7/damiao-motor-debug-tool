@@ -71,7 +71,12 @@ pub(super) struct Record {
 }
 #[derive(Clone)]
 pub(super) enum Link {
-    Interface { name: String, index: Option<u32> },
+    Interface {
+        name: String,
+        index: Option<u32>,
+        #[cfg(target_os = "windows")]
+        config: can::gs_usb::OpenConfig,
+    },
 }
 /// Frames counted by the worker since it opened the link.
 #[derive(Default)]
@@ -118,7 +123,7 @@ impl Worker {
         self.started.elapsed()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn open(link: Link) -> Self {
         Self::open_at(link, Instant::now())
     }
@@ -148,10 +153,23 @@ impl Worker {
                 let bus = can::Connection::open(&interface)?;
                 run(bus, interface.virtual_can, control, log)
             }
-            #[cfg(not(target_os = "linux"))]
-            Link::Interface { .. } => {
-                Err(TransportError::Unsupported("CAN interfaces require Linux"))
+            #[cfg(target_os = "windows")]
+            Link::Interface {
+                name,
+                index,
+                config,
+            } => {
+                let interface = can::interfaces()?
+                    .into_iter()
+                    .find(|i| i.name == name && index.is_none_or(|n| n == i.index))
+                    .ok_or(TransportError::Disconnected)?;
+                let bus = can::Connection::open_with(&interface, &config)?;
+                run(bus, false, control, log)
             }
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            Link::Interface { .. } => Err(TransportError::Unsupported(
+                "CAN interfaces require Linux or Windows",
+            )),
         })
     }
 

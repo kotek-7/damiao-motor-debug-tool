@@ -1,6 +1,10 @@
+#[cfg(any(target_os = "linux", test))]
 use can::{Channel, Origin, TransportError};
+#[cfg(any(target_os = "linux", test))]
 use dm_motor::{Mode, v0::Pair};
+#[cfg(any(target_os = "linux", test))]
 use dm_motor_sim::{Axis, Bus, Device, DeviceId, SimulatedNode, Speaks};
+#[cfg(any(target_os = "linux", test))]
 use std::{
     sync::mpsc::{Receiver, Sender, TryRecvError},
     time::{Duration, Instant},
@@ -50,6 +54,7 @@ impl Profile {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     /// Build a [`Bus`] populated with the independent devices of this preset.
     pub fn build_bus(self) -> Bus {
         let mut bus = Bus::new();
@@ -95,6 +100,7 @@ impl Profile {
 }
 
 /// Control messages handled by the simulator execution loop.
+#[cfg(any(target_os = "linux", test))]
 #[allow(dead_code)]
 pub enum BusCommand {
     Add(Device, Sender<DeviceId>),
@@ -102,6 +108,7 @@ pub enum BusCommand {
     Stop,
 }
 
+#[cfg(any(target_os = "linux", test))]
 /// Drive a [`Bus`] over any [`Channel`], dispatching CAN frames and device
 /// registration/removal commands until stopped or the link fails.
 pub fn serve_loop<C: Channel>(

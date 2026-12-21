@@ -12,7 +12,7 @@ hex = "0.4"
 can.workspace = true
 dm-motor.workspace = true
 dm-motor-sim.workspace = true
-eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence"] }
 egui_plot = { version = "0.39", optional = true }
 serde = { workspace = true, optional = true }
 csv = { version = "1.4", optional = true }
@@ -22,6 +22,7 @@ rust_xlsxwriter = { version = "0.106", optional = true, features = ["constant_me
 egui-phosphor = { version = "0.15", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", optional = true, default-features = false, features = ["wayland", "x11"] }
 nix.workspace = true
 socketcan = { workspace = true, features = ["netlink"] }
 
