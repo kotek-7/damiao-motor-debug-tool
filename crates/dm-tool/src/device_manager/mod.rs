@@ -1,12 +1,11 @@
 //! Links of the operating system. Changes run in a separate privileged
 //! process: this executable, started through polkit.
 mod linux;
-pub mod timing;
+pub use can::timing;
 pub use linux::run;
 #[cfg(feature = "gui")]
 pub use linux::{
-    Reported, attached_slcan, driver, fd_supported, reported_timing, request, serial_ports,
-    usb_identity,
+    attached_slcan, driver, fd_supported, reported_timing, request, serial_ports, usb_identity,
 };
 
 use clap::Subcommand;

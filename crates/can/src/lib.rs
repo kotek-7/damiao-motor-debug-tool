@@ -116,9 +116,15 @@ impl Frame {
     }
 }
 
+pub mod gs_usb;
+pub mod timing;
 mod transport;
 pub use transport::*;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{Connection, Interface, interfaces};
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::{Connection, Interface, interfaces};

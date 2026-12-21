@@ -309,16 +309,8 @@ pub fn usb_identity(name: &str) -> Option<String> {
     }
 }
 
-/// The bit timing a driver reports. None where it reports nothing.
 #[cfg(feature = "gui")]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Reported {
-    pub clock: Option<u32>,
-    pub limits: Option<Limits>,
-    pub data_limits: Option<Limits>,
-    pub current: Option<Timing>,
-    pub data_current: Option<Timing>,
-}
+use can::timing::Reported;
 
 #[cfg(feature = "gui")]
 pub fn reported_timing(name: &str) -> Option<Reported> {

@@ -1,7 +1,7 @@
-//! Bit timing of one CAN phase, checked against the limits a driver reports.
+//! Bit timing of one CAN phase, checked against the limits a driver or adapter reports.
 use std::{fmt, ops::RangeInclusive, str::FromStr};
 
-/// The ranges the driver accepts (IFLA_CAN_BITTIMING_CONST).
+/// The ranges a driver or controller accepts (IFLA_CAN_BITTIMING_CONST / GS_USB_BREQ_BT_CONST).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Propagation segment plus phase segment 1.
@@ -30,6 +30,16 @@ impl fmt::Display for Limits {
     }
 }
 
+/// The bit timing parameters reported by a driver or USB-CAN adapter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reported {
+    pub clock: Option<u32>,
+    pub limits: Option<Limits>,
+    pub data_limits: Option<Limits>,
+    pub current: Option<Timing>,
+    pub data_current: Option<Timing>,
+}
+
 /// Segments in time quanta. The synchronization segment is one quantum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
@@ -42,10 +52,8 @@ pub struct Timing {
 
 const NANOS: u64 = 1_000_000_000;
 /// The kernel rejects a calculated bit rate off by more than 0.5 %.
-#[cfg(feature = "gui")]
 const MAX_ERROR: u64 = 50;
 
-#[cfg(feature = "gui")]
 impl Timing {
     fn quanta(&self) -> u32 {
         1 + self.prop_seg + self.phase_seg1 + self.phase_seg2
@@ -60,17 +68,16 @@ impl Timing {
     pub fn sample_point(&self) -> u32 {
         (1 + self.prop_seg + self.phase_seg1) * 1000 / self.quanta()
     }
-}
 
-impl Timing {
     /// The time quantum in ns, which netlink carries instead of the
     /// prescaler. Truncated like the kernel's own value.
     pub fn quantum(&self, clock: u32) -> u32 {
         (u64::from(self.brp) * NANOS / u64::from(clock).max(1)) as u32
     }
 
-    /// The reasons the driver would refuse these values.
-    pub fn check(&self, limits: &Limits, clock: u32) -> Result<(), String> {
+    /// Validate segments and prescaler against hardware limits directly (for transports
+    /// such as `gs_usb` that carry `brp` rather than a nanosecond time quantum).
+    pub fn check_hardware(&self, limits: &Limits, clock: u32) -> Result<(), String> {
         let tseg1 = self.prop_seg + self.phase_seg1;
         let outside = |name: &str, value: u32, range: &RangeInclusive<u32>| {
             (!range.contains(&value)).then(|| {
@@ -95,6 +102,12 @@ impl Timing {
         if let Some(problem) = problems.into_iter().flatten().next() {
             return Err(problem);
         }
+        Ok(())
+    }
+
+    /// The reasons the Linux netlink driver would refuse these values.
+    pub fn check(&self, limits: &Limits, clock: u32) -> Result<(), String> {
+        self.check_hardware(limits, clock)?;
         if prescaler(self.quantum(clock), clock, limits.brp_inc) != self.brp {
             return Err(format!(
                 "BRP {} cannot be expressed in whole nanoseconds",
@@ -113,7 +126,6 @@ fn prescaler(quantum: u32, clock: u32, increment: u32) -> u32 {
 }
 
 /// The sample point recommended by CiA for a bit rate, in per mille.
-#[cfg(feature = "gui")]
 pub fn default_sample_point(bitrate: u32) -> u32 {
     match bitrate {
         800_001.. => 750,
@@ -125,7 +137,6 @@ pub fn default_sample_point(bitrate: u32) -> u32 {
 /// Split the quanta after the synchronization segment into the two
 /// segments, at or before the requested sample point. Returns both and
 /// the sample point error.
-#[cfg(feature = "gui")]
 fn split(limits: &Limits, sample_point: u32, tseg: u32) -> Option<(u32, u32, u32)> {
     let all = tseg + 1;
     let mut best: Option<(u32, u32, u32)> = None;
@@ -150,7 +161,6 @@ fn split(limits: &Limits, sample_point: u32, tseg: u32) -> Option<(u32, u32, u32
 
 /// The timing closest to a bit rate and a sample point in per mille, chosen
 /// the way the Linux kernel calculates it.
-#[cfg(feature = "gui")]
 pub fn calculate(
     clock: u32,
     bitrate: u32,
@@ -252,7 +262,7 @@ impl FromStr for Timing {
     }
 }
 
-#[cfg(all(test, feature = "gui"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -285,6 +295,7 @@ mod tests {
         assert_eq!(one_mega.sample_point(), 875);
         assert_eq!(one_mega.quantum(48_000_000), 62);
         assert_eq!(one_mega.check(&gs_usb(), 48_000_000), Ok(()));
+        assert_eq!(one_mega.check_hardware(&gs_usb(), 48_000_000), Ok(()));
         let half = calculate(48_000_000, 500_000, 875, &gs_usb()).unwrap();
         assert_eq!((half.brp, half.sample_point()), (6, 875));
         assert_eq!(half.bitrate(48_000_000), 500_000.);

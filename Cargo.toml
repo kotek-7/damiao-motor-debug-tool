@@ -15,6 +15,7 @@ dm-motor-sim = { path = "crates/dm-motor-sim" }
 embedded-can = "0.4.1"
 socketcan = { version = "4.0", default-features = false }
 nix = { version = "0.31", features = ["poll", "process", "signal", "user"] }
+nusb = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
