@@ -18,7 +18,10 @@
 | **Linux** | [RPM パッケージ](#その他の-linux-環境) | Fedora 44 以降 | 自動 | 新版 RPM で上書き |
 | **Linux** | [mise](#その他の-linux-環境) | ツール管理に `mise` を使用している環境 | `postinstall` で自動 | `mise use` |
 | **Linux** | [tar.gz アーカイブ](#その他の-linux-環境) | 管理者権限なしで任意のディレクトリに置く環境 | `./dm-tool desktop install` | 再展開 |
-| **Windows** | [ZIP アーカイブ](#windowszip-アーカイブ) | `gs_usb` 互換アダプタを使う環境 | なし（展開先から起動） | 再展開 |
+| **Windows** | [Scoop](#scoop) | パッケージマネージャ（`scoop`）で管理する環境 | 自動（スタートメニュー） | `scoop update dm-tool` |
+| **Windows** | [MSI インストーラ](#msi-インストーラ) | インストーラで導入・PATH 登録する環境 | 自動（スタートメニュー） | 新版 MSI で上書き |
+| **Windows** | [mise](#その他の-windows-導入方法) | ツール管理に `mise` を使用している環境 | なし | `mise use` |
+| **Windows** | [ZIP アーカイブ](#その他の-windows-導入方法) | ポータブル版として任意のディレクトリに置く環境 | なし（展開先から起動） | 再展開 |
 | **共通** | [Cargo](#ソースからのビルドcargo) | ソースからビルドする環境、CLI のみ使う環境 | Linux は `dm-tool desktop install` | 再インストール |
 
 ---
@@ -114,7 +117,64 @@ cd "$(dirname "$(find "$asset" -type f -name dm-tool -print -quit)")"
 
 ---
 
-## Windows（ZIP アーカイブ）
+## Windows
+
+### Scoop
+
+管理者権限は不要です。導入すると `dm-tool` が PATH に追加され、スタートメニューに **DAMIAO Motor Debug Tool** が登録されます。
+
+```powershell
+scoop install https://kotek-7.github.io/damiao-motor-debug-tool/scoop/dm-tool.json
+```
+
+**更新**
+
+```powershell
+scoop update dm-tool
+```
+
+**アンインストール**
+
+```powershell
+scoop uninstall dm-tool
+```
+
+### MSI インストーラ
+
+現在のユーザー（`%LocalAppData%\Programs\DAMIAO Motor Debug Tool`）へ導入するインストーラです。管理者権限なしで実行でき、スタートメニュー登録・ユーザー PATH 追加・「インストールされているアプリ」からのアンインストールに対応しています。
+
+1. [最新リリース](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) から `dm-tool-<版>-windows-x86_64.msi` と `SHA256SUMS` をダウンロードします。
+2. ダウンロード先の PowerShell で SHA-256 を照合し、`True` と表示されたらインストーラを実行します。
+
+```powershell
+$msi = "dm-tool-<版>-windows-x86_64.msi"
+$line = (Select-String -Path SHA256SUMS -SimpleMatch $msi).Line
+(Get-FileHash -Algorithm SHA256 $msi).Hash -eq ($line -split '\s+')[0]
+Start-Process msiexec.exe -Wait -ArgumentList "/i `"$msi`""
+```
+
+- **起動**: スタートメニューの **DAMIAO Motor Debug Tool**、または新しく開いた端末で `dm-tool gui` を実行します。
+- **更新**: 新しい版の `.msi` を実行すると自動で上書き更新されます。
+- **アンインストール**: Windows の **設定 → アプリ → インストールされているアプリ** から **DAMIAO Motor Debug Tool** をアンインストールします。
+
+### その他の Windows 導入方法
+
+<details>
+<summary><b>mise（GitHub バックエンド）</b></summary>
+
+```powershell
+mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-windows-x86_64.zip]@latest'
+mise exec -- dm-tool --version
+```
+
+- 特定の版を指定する場合は `@latest` を `@<版>`（例: `@0.10.0`）に置き換えます。
+- **更新**: `mise use -g 'github:kotek-7/damiao-motor-debug-tool@新しい版'`
+- **アンインストール**: `mise unuse -g github:kotek-7/damiao-motor-debug-tool`
+
+</details>
+
+<details>
+<summary><b>ZIP アーカイブ（ポータブル版・SHA-256 検証付き）</b></summary>
 
 1. [最新リリース](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) から `dm-tool-<版>-windows-x86_64.zip` と `SHA256SUMS` をダウンロードします。
 2. ダウンロード先の PowerShell で SHA-256 を照合し、`True` と表示されたら展開します。
@@ -134,6 +194,8 @@ Expand-Archive -Path $zip -DestinationPath .\dm-tool
 
 - **更新**: 展開ディレクトリを削除してから新しい版を展開します。
 - **アンインストール**: 展開ディレクトリを削除します。
+
+</details>
 
 ### WinUSB ドライバの割り当て
 

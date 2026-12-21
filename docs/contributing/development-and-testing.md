@@ -34,7 +34,7 @@ CI は Linux と Windows の両方で `clippy`・単体試験・ビルド・オ�
 | **QEMU ゲスト試験** | ゲスト内でのリンク切断・自動再接続、仮想リンク作成/削除、擬似端末での SLCAN 割当/送受信/解除 | QEMU、カーネル・モジュール（[ci.yml](../../.github/workflows/ci.yml) 参照） |
 | **Orca 読み上げ試験** | Xvfb + D-Bus 環境でキーボードのみによる全主要画面操作と AT-SPI / Orca 発話検証 | Xvfb、D-Bus、Orca、Speech Dispatcher、eSpeak NG、PyGObject、専用 `vcan` または QEMU ゲスト |
 | **Linux 配布物の検証** | `.deb` / `.rpm` / `.tar.gz` の生成、SHA-256 照合、Ubuntu / Fedora コンテナでの導入・GUI 起動・削除 | `cargo-dist`、`nfpm`、`cargo-about`、Docker |
-| **Windows 配布物の検証** | `.zip` の生成、SHA-256 照合、展開、CLI の動作確認 | Windows、PowerShell、`cargo-dist`、`cargo-about` |
+| **Windows 配布物の検証** | `.zip` / `.msi` の生成、SHA-256 照合、ZIP 展開、MSI の導入・ショートカット・PATH・削除、CLI の動作確認 | Windows、PowerShell、`cargo-dist`、`cargo-about`、WiX Toolset v5（`WixToolset.UI.wixext`） |
 
 ### 1. 仮想 CAN（`vcan`）での別プロセス試験
 
@@ -117,7 +117,7 @@ bash packaging/test-distribution.sh dist/candidates
 ```
 
 ```powershell
-# Windows: ZIP を生成し、展開と CLI の動作を検証
+# Windows: ZIP と MSI を生成し、展開・MSI 導入/削除・CLI の動作を検証
 pwsh -File packaging/build-windows.ps1 dist/candidates-windows
 pwsh -File packaging/test-distribution-windows.ps1 dist/candidates-windows
 ```

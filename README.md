@@ -59,28 +59,33 @@ curl -fLO "$url" && sudo dnf install "./${url##*/}"
 </details>
 
 <details>
-<summary><b>mise（GitHub リリース）</b></summary>
+<summary><b>mise（GitHub リリース・Linux / Windows）</b></summary>
 
 ```sh
+# Linux
 mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linux-x86_64.tar.gz,postinstall=dm-tool desktop install]@latest'
+```
+
+```powershell
+# Windows
+mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-windows-x86_64.zip]@latest'
 ```
 
 </details>
 
 <details>
-<summary><b>Windows（ZIP アーカイブ）</b></summary>
-
-[最新リリース](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) から `dm-tool-*-windows-x86_64.zip` をダウンロードして展開し、展開先の PowerShell で GUI を起動します。
+<summary><b>Windows（Scoop / MSI インストーラ / ZIP ポータブル版）</b></summary>
 
 ```powershell
-.\dm-tool.exe gui
+# Scoop（スタートメニューと PATH に自動登録）
+scoop install https://kotek-7.github.io/damiao-motor-debug-tool/scoop/dm-tool.json
 ```
 
-アダプタへの接続には WinUSB ドライバを使います。自動で割り当てられない場合は [WinUSB ドライバの割り当て](docs/guide/installation.md#winusb-ドライバの割り当て) を参照してください。
+[最新リリース](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) から MSI インストーラ（`dm-tool-*-windows-x86_64.msi`）またはポータブル ZIP（`dm-tool-*-windows-x86_64.zip`）でも導入できます。アダプタへの接続には WinUSB ドライバを使います。自動で割り当てられない場合は [WinUSB ドライバの割り当て](docs/guide/installation.md#winusb-ドライバの割り当て) を参照してください。
 
 </details>
 
-Cargo からのビルド、`.tar.gz` 展開、チェックサム検証、更新・アンインストール、動作要件の詳細は **[インストールガイド](docs/guide/installation.md)** を参照してください。
+Cargo からのビルド、`.tar.gz` / `.zip` 展開、チェックサム検証、更新・アンインストール、動作要件の詳細は **[インストールガイド](docs/guide/installation.md)** を参照してください。
 
 ---
 
