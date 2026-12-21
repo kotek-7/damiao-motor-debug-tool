@@ -2,29 +2,30 @@
 
 # インストール
 
-x86_64 Linux および Windows（`gs_usb`）環境への `dm-tool`（GUI・CLI 統合バイナリ）の導入、更新、削除、および動作要件をまとめています。
+`dm-tool`（GUI・CLI 統合バイナリ）の Linux および Windows への導入、更新、削除の手順と動作要件をまとめています。
 
 > [!NOTE]
-> 配布バイナリの対象は **x86_64 Linux（glibc 2.39 以降）** および **x86_64 Windows（`gs_usb`）** です。Windows 版は実機でのテストを十分に行っていないため、問題があれば報告してください。macOS 向けの配布はありません。
+> - **対応環境**: x86_64 Linux（glibc 2.39 以降）と、`gs_usb` 互換アダプタを使う x86_64 Windows です。Windows 版は実機でのテストを十分に行っていないため、問題があれば報告してください。
+> - **対象外**: macOS、Windows での `gs_usb` 以外の変換基板と模擬モーター、UART 経路には対応していません。詳細は [機能対応表](compatibility.md) を参照してください。
 
 ---
 
 ## 導入方法の選び方
 
-| 方法 | 適した環境 | アプリメニュー登録 | 自動更新 |
-|---|---|---|---|
-| **APT リポジトリ** | Ubuntu 24.04 以降 | 自動 | `apt upgrade` |
-| **RPM パッケージ** | Fedora 44 以降 | 自動 | 新版 RPM で上書き |
-| **Windows ZIP アーカイブ** | x86_64 Windows（`gs_usb` アダプタ） | なし（展開先から起動） | 再展開 |
-| **mise** | ツール管理に `mise` を使用している環境（Linux） | `postinstall` で自動 | `mise use` |
-| **Cargo** | ソースからビルドしたい環境 / CLI のみ導入 | Linux は `dm-tool desktop install` | 再インストール |
-| **tar.gz アーカイブ** | 管理者権限なしで任意ディレクトリに置きたい環境（Linux） | `./dm-tool desktop install` | 再展開 |
+| OS | 方法 | 適した環境 | アプリメニュー登録 | 更新方法 |
+|---|---|---|---|---|
+| **Linux** | [APT リポジトリ](#ubuntuapt-リポジトリ) | Ubuntu 24.04 以降 | 自動 | `apt upgrade` |
+| **Linux** | [RPM パッケージ](#その他の-linux-環境) | Fedora 44 以降 | 自動 | 新版 RPM で上書き |
+| **Linux** | [mise](#その他の-linux-環境) | ツール管理に `mise` を使用している環境 | `postinstall` で自動 | `mise use` |
+| **Linux** | [tar.gz アーカイブ](#その他の-linux-環境) | 管理者権限なしで任意のディレクトリに置く環境 | `./dm-tool desktop install` | 再展開 |
+| **Windows** | [ZIP アーカイブ](#windowszip-アーカイブ) | `gs_usb` 互換アダプタを使う環境 | なし（展開先から起動） | 再展開 |
+| **共通** | [Cargo](#ソースからのビルドcargo) | ソースからビルドする環境、CLI のみ使う環境 | Linux は `dm-tool desktop install` | 再インストール |
 
 ---
 
 ## Ubuntu（APT リポジトリ）
 
-Ubuntu 24.04 以降では APT リポジトリを登録して導入します。依存パッケージとアプリメニュー（**DAMIAO Motor Debug Tool**）も自動で設定されます。
+依存パッケージとアプリメニュー（**DAMIAO Motor Debug Tool**）も自動で設定されます。
 
 ```sh
 sudo curl -fsSLo /etc/apt/sources.list.d/dm-tool.sources https://kotek-7.github.io/damiao-motor-debug-tool/apt/dm-tool.sources
@@ -46,36 +47,9 @@ sudo rm /etc/apt/sources.list.d/dm-tool.sources
 
 ---
 
-## Windows（ZIP アーカイブ・`gs_usb`）
+## その他の Linux 環境
 
-> [!NOTE]
-> Windows 版は `gs_usb` 互換アダプタ（CANable / candleLight 等）を対象としており、実機でのテストはまだ十分に行っていません。
-
-1. [最新リリース](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) から `dm-tool-<版>-windows-x86_64.zip` と `SHA256SUMS` をダウンロードします。
-2. PowerShell でチェックサムを検証して任意のフォルダへ展開します。
-
-```powershell
-$zip = "dm-tool-<版>-windows-x86_64.zip"
-(Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-Select-String -Path SHA256SUMS -Pattern $zip
-Expand-Archive -Path $zip -DestinationPath .\dm-tool
-```
-
-3. 展開先ディレクトリで動作確認と GUI 起動を行います。
-
-```powershell
-.\dm-tool\dm-tool.exe feedback 002 1101234567892A35 011:002
-.\dm-tool\dm-tool.exe gui
-```
-
-- **WinUSB ドライバ**: 多くの candleLight 互換基板は WCID により WinUSB ドライバが自動割当されます。**Device manager** で `Unavailable` と表示される場合は、[Zadig](https://zadig.akeo.ie/) 等で対象インターフェースに `WinUSB` ドライバを割り当て、他の CAN ツールを閉じてから再読込してください。
-- **更新・アンインストール**: 新版 ZIP で上書き展開して更新し、展開ディレクトリを削除してアンインストールします。
-
----
-
-## その他の導入方法（Linux / Cargo）
-
-以下の手順では、あらかじめ導入したいバージョンを変数へ設定しておきます。最新版を使う場合はそのまま実行し、特定の版を指定したい場合は `tag` にリリースタグ（例: `v0.7.0`）を設定してください。
+導入するバージョンを変数へ設定してから、環境に合う手順を実行します。最新版を使う場合はそのまま実行し、特定の版を使う場合は `tag` にリリースタグ（例: `v0.7.0`）を設定してください。
 
 ```sh
 tag=$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)")
@@ -121,28 +95,6 @@ mise unuse -g "$tool"
 </details>
 
 <details>
-<summary><b>Cargo（ソースからビルド）</b></summary>
-
-Rust 1.100.1（[mise.toml](../../mise.toml) 参照）、C リンカー、`pkg-config` が必要です。
-
-```sh
-cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag "$tag" --features gui dm-tool
-dm-tool desktop install
-```
-
-CLI のみ必要な場合は `--features gui` と `dm-tool desktop install` を省略できます。
-
-- **更新**: `$tag` を新しい版に変えて再度 `cargo install` を実行します。
-- **アンインストール**:
-
-```sh
-dm-tool desktop uninstall
-cargo uninstall dm-tool
-```
-
-</details>
-
-<details>
 <summary><b>tar.gz アーカイブ（任意ディレクトリへの展開）</b></summary>
 
 ```sh
@@ -162,35 +114,78 @@ cd "$(dirname "$(find "$asset" -type f -name dm-tool -print -quit)")"
 
 ---
 
-## 導入後の動作確認
+## Windows（ZIP アーカイブ）
 
-パッケージ・Cargo・`mise` で導入した場合は `dm-tool` をそのまま実行します（`.tar.gz` の場合は展開ディレクトリで `./dm-tool` とします）。
+1. [最新リリース](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) から `dm-tool-<版>-windows-x86_64.zip` と `SHA256SUMS` をダウンロードします。
+2. ダウンロード先の PowerShell で SHA-256 を照合し、`True` と表示されたら展開します。
 
-```sh
-# 1. CAN 接続を使わないオフライン復号テスト
-dm-tool feedback 002 1101234567892A35 011:002
-
-# 2. GUI を起動
-dm-tool gui
+```powershell
+$zip = "dm-tool-<版>-windows-x86_64.zip"
+$line = (Select-String -Path SHA256SUMS -SimpleMatch $zip).Line
+(Get-FileHash -Algorithm SHA256 $zip).Hash -eq ($line -split '\s+')[0]
+Expand-Archive -Path $zip -DestinationPath .\dm-tool
 ```
 
-1 行目の末尾に `MOS 42 °C winding 53 °C` と表示されれば CLI の動作は正常です。
+3. GUI を起動します。
+
+```powershell
+.\dm-tool\dm-tool.exe gui
+```
+
+- **更新**: 展開ディレクトリを削除してから新しい版を展開します。
+- **アンインストール**: 展開ディレクトリを削除します。
+
+### WinUSB ドライバの割り当て
+
+アダプタへの接続には WinUSB ドライバを使います。candleLight 互換基板の多くでは、接続時に Windows が自動で割り当てます。**Device manager** でアダプタが `Unavailable` と表示される場合は、次の順に対処します。
+
+1. 同じアダプタを使っている他の CAN ツールを閉じます。
+2. [Zadig](https://zadig.akeo.ie/) などで、アダプタの CAN インターフェースに `WinUSB` を割り当てます。
+3. **Device manager** の再読込ボタンを押し、`Ready` と表示されることを確認します。
+
+---
+
+## ソースからのビルド（Cargo）
+
+Rust 1.100.1（[mise.toml](../../mise.toml) 参照）に加えて、Linux では C リンカーと `pkg-config`、Windows では MSVC ビルドツールが必要です。`<版>` はリリースのバージョン番号に置き換えてください。
+
+```sh
+cargo install --locked --git https://github.com/kotek-7/damiao-motor-debug-tool.git --tag "v<版>" --features gui dm-tool
+```
+
+- **CLI のみ導入**: `--features gui` を省略します。
+- **アプリメニュー登録（Linux）**: GUI を含めて導入したあと `dm-tool desktop install` を実行します。
+- **更新**: `<版>` を新しい版に変えて再度実行します。
+- **アンインストール**: Linux でアプリメニューへ登録した場合は先に `dm-tool desktop uninstall` を実行し、`cargo uninstall dm-tool` で削除します。
+
+---
+
+## 導入後の動作確認
+
+CAN 接続を使わない復号コマンドで確認します。
+
+```sh
+dm-tool feedback 002 1101234567892A35 011:002
+```
+
+末尾に `MOS 42 °C winding 53 °C` と表示されれば正常です。`.tar.gz` では展開ディレクトリで `./dm-tool`、Windows の ZIP では `.\dm-tool.exe` に読み替えてください。
 
 ---
 
 ## 動作要件と依存ツール
 
-`.deb` / `.rpm` パッケージでは必要な依存関係が自動で導入されます。`mise`・Cargo・`.tar.gz`（Linux）や Windows で導入する場合は、用途に応じて以下の環境を用意してください。
+`.deb` / `.rpm` パッケージでは依存関係が自動で導入されます。それ以外の方法で導入した場合は、使う機能に応じて用意してください。
 
-| 機能 | 必要な環境・ツール |
-|---|---|
-| **Linux GUI 描画** | X11 または Wayland セッション、OpenGL / EGL ドライバ、XKB ライブラリ |
-| **Linux CAN 列挙** | `iproute2`（`ip` コマンド） |
-| **Linux GUI からのリンク起動・速度変更** | `pkexec`（polkit） |
-| **Linux SLCAN シリアル基板の割り当て** | `can-utils`（`slcand`） |
-| **Linux メニュー登録・GUI からマニュアルを開く** | `xdg-utils` |
-| **Windows `gs_usb` 接続** | 64 bit Windows、OpenGL 対応 GPU ドライバ、対象アダプタへの WinUSB ドライバ割当（未割当時は Zadig 等） |
+| OS | 機能 | 必要な環境・ツール |
+|---|---|---|
+| **Linux** | GUI 描画 | X11 または Wayland セッション、OpenGL / EGL ドライバ、XKB ライブラリ |
+| **Linux** | CAN リンクの列挙 | `iproute2`（`ip` コマンド） |
+| **Linux** | GUI からのリンク起動・速度変更 | `pkexec`（polkit） |
+| **Linux** | SLCAN シリアル基板の割り当て | `can-utils`（`slcand`） |
+| **Linux** | メニュー登録・GUI からマニュアルを開く | `xdg-utils` |
+| **Windows** | GUI 描画 | OpenGL 対応の GPU ドライバ |
+| **Windows** | CAN 接続 | `gs_usb` 互換アダプタ、[WinUSB ドライバ](#winusb-ドライバの割り当て) |
 
 ---
 
-次のステップ: **[Getting Started](getting-started.md)** でvcan 上の模擬モーターまたは実機へ接続してみましょう。
+次のステップ: 模擬モーターまたは実機へ接続する → **[Getting Started](getting-started.md)**
