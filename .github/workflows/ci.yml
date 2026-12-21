@@ -28,6 +28,22 @@ jobs:
         with:
           tool: git-cliff@2.14.2
       - run: bash packaging/test-changelog.sh
+      - name: Verify Scoop manifest generator
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          hash='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+          printf '%s  dm-tool-0.10.0-windows-x86_64.zip\n' "$hash" > "$tmp/SHA256SUMS"
+          bash packaging/build-scoop.sh 0.10.0 "$tmp/SHA256SUMS" "$tmp/scoop"
+          jq -e --arg hash "$hash" '
+            .version == "0.10.0" and
+            .architecture["64bit"].hash == $hash and
+            .architecture["64bit"].url == "https://github.com/kotek-7/damiao-motor-debug-tool/releases/download/v0.10.0/dm-tool-0.10.0-windows-x86_64.zip" and
+            .bin == "dm-tool.exe" and
+            .shortcuts[0][2] == "gui" and
+            .shortcuts[0][3] == "icon.ico"
+          ' "$tmp/scoop/dm-tool.json" > /dev/null
       - name: Offline CLI smoke test
         run: |
           target/debug/dm-tool feedback 002 1101234567892A35 011:002 | grep -F 'MOS 42 °C winding 53 °C'
@@ -114,6 +130,12 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
         with:
           tool: cargo-dist@0.34.0,cargo-about@0.9.3
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
       - shell: pwsh
         run: pwsh -File packaging/build-windows.ps1 "$env:RUNNER_TEMP\distribution-windows"
       - shell: pwsh

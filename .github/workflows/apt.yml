@@ -23,7 +23,7 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - name: Build the signed repository from the latest release
+      - name: Build the signed APT repository and Scoop manifest from the latest release
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -32,9 +32,11 @@ jobs:
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
           mkdir -m 700 "$GNUPGHOME"
           gpg --batch --import <<< "$APT_SIGNING_KEY"
-          gh release download --pattern '*.deb' --pattern SHA256SUMS --dir "$RUNNER_TEMP/debs"
+          tag=$(gh release view --json tagName --jq .tagName)
+          gh release download "$tag" --pattern '*.deb' --pattern SHA256SUMS --dir "$RUNNER_TEMP/debs"
           (cd "$RUNNER_TEMP/debs" && sha256sum --ignore-missing -c SHA256SUMS)
           bash packaging/build-apt.sh "$RUNNER_TEMP/debs" "$RUNNER_TEMP/site/apt" https://kotek-7.github.io/damiao-motor-debug-tool/apt
+          bash packaging/build-scoop.sh "${tag#v}" "$RUNNER_TEMP/debs/SHA256SUMS" "$RUNNER_TEMP/site/scoop"
           rm -rf "$GNUPGHOME"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
         with:
@@ -56,3 +58,20 @@ jobs:
         run: |
           tag=$(gh release view --json tagName --jq .tagName)
           bash packaging/test-apt.sh "${tag#v}"
+
+  install-scoop:
+    needs: deploy
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = (gh release view --json tagName --jq .tagName).Trim()
+          pwsh -File packaging/test-scoop.ps1 ($tag -replace '^v', '')

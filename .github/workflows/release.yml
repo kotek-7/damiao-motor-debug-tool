@@ -92,7 +92,7 @@ jobs:
           set -euo pipefail
           (cd dist/assets && sha256sum -c SHA256SUMS)
           (cd dist/assets-windows && tr -d '\r' < SHA256SUMS.windows | sha256sum -c -)
-          cp dist/assets-windows/*.zip dist/assets/
+          cp dist/assets-windows/*.zip dist/assets-windows/*.msi dist/assets/
           tr -d '\r' < dist/assets-windows/SHA256SUMS.windows >> dist/assets/SHA256SUMS
           (cd dist/assets && sha256sum -c SHA256SUMS)
       - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b
@@ -152,6 +152,10 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [archive, msi, mise]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -159,5 +163,6 @@ jobs:
           persist-credentials: false
       - env:
           VERSION: ${{ needs.publish.outputs.version }}
+          ROUTE: ${{ matrix.route }}
         shell: pwsh
         run: pwsh -File packaging/test-install-windows.ps1
