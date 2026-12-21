@@ -20,10 +20,11 @@ DAMIAO 製モーターの運転、設定変更、校正、ファームウェア�
 |---|---|
 | [運転と波形](docs/guide/drive.md) | 位置・速度・トルクなどの指令値をモーターに送信し、モーターから受信した位置・速度・トルク・温度をグラフに表示します |
 | [設定](docs/guide/parameters.md) | モーターの CAN ID、制御ゲイン、保護値などのレジスタを読み書きします。レジスタの値はファイルに保存し、別のモーターに書き込めます |
-| [保守](docs/guide/maintenance-and-sweep.md) | モーターの抵抗や慣性の同定、エンコーダの校正、周波数応答の測定、ファームウェアの更新を行います |
-| [CAN 通信の記録と送信](docs/guide/can-tools-and-canopen.md#can-アナライザーとステータスバー) | CAN バス上のフレームを記録し、ID や送受信の方向で絞り込みます。ID とデータを指定してフレームを送信することもできます |
-| [CANopen](docs/guide/can-tools-and-canopen.md#canopen-ノード操作) | EDS ファイルを読み込み、CANopen ノードのオブジェクトの読み書き、PDO マッピングの変更、NMT 状態の切り替えを行います |
-| [CLI](docs/guide/can-tools-and-canopen.md#cli-リファレンス) | モーターの探索、レジスタの読み書き、CAN フレームの送信をコマンドで実行します |
+| [保守](docs/guide/maintenance.md) | モーターの抵抗や慣性の同定、エンコーダの校正、周波数応答の測定、ファームウェアの更新を行います |
+| [CAN フレームの記録と送信](docs/guide/can-frames.md) | CAN バス上のフレームを記録し、ID や送受信の方向で絞り込みます。ID とデータを指定してフレームを送信することもできます |
+| [CAN アダプタの設定](docs/guide/connection.md) | CAN アダプタのビットレートとビットタイミングを変更します。複数のアダプタに同時に接続できます |
+| [CANopen](docs/guide/canopen.md) | EDS ファイルを読み込み、CANopen ノードのオブジェクトの読み書き、PDO マッピングの変更、NMT 状態の切り替えを行います |
+| [CLI](docs/guide/cli.md) | モーターの探索、レジスタの読み書き、CAN フレームの送信をコマンドで実行します |
 
 公式の DMTool にある機能のうち、このツールで使えるものは[機能対応表](docs/guide/compatibility.md)にまとめています。
 
@@ -55,11 +56,11 @@ Fedora の RPM、Windows の MSI、mise、Cargo でインストールする手�
 
 1. CAN アダプタを PC とモーターに接続し、モーターの電源を入れます。
 2. `dm-tool gui` を実行して GUI を起動します。
-3. [CAN アダプタのビットレート](docs/guide/getting-started.md#3-実機モーターへ初めて接続する)を、モーターの通信速度と同じ値に設定します。
+3. [CAN アダプタのビットレート](docs/guide/getting-started.md#1-ビットレートを設定する)を、モーターの通信速度と同じ値に設定します。
 4. ウィンドウ左上の選択欄で、CAN アダプタのインターフェース名（Linux は `can0`、Windows は `gsusb0` など）を選び、<kbd>Connect</kbd> を押します。
 5. <kbd>Discover</kbd> を押します。応答したモーターの ESC ID と Master ID が表示されます。
 
-Linux では、モーターの応答を模擬するプログラムを使い、[実機なしで GUI を操作する](docs/guide/getting-started.md#1-模擬モーターで試すlinux)こともできます。
+Linux では、モーターの応答を模擬するプログラムを使い、[実機なしで GUI を操作する](docs/guide/getting-started.md#模擬モーターに接続するlinux)こともできます。
 
 ## 開発
 

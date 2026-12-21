@@ -1,63 +1,29 @@
 # DAMIAO Motor Debug Tool
 
-DAMIAO モーターの設定・運転・保守・CAN 解析を行う、Linux / Windows 向けのツールです。
+DAMIAO 製モーターの運転、設定変更、校正、ファームウェア更新と、CAN 通信の記録を行うツールです。
 
-<img src="docs/images/gui-waveforms.png" width="760" alt="位置速度モードでモーターを運転し、位置・速度・トルクのリアルタイム波形を表示している画面">
-
-> [!NOTE]
-> - **対応環境**: x86_64 Linux と、`gs_usb` 互換アダプタを使う x86_64 Windows です。Windows 版は実機でのテストを十分に行っていません。
-> - **対象外**: macOS、Windows での `gs_usb` 以外の変換基板と模擬モーター、UART 経路には対応していません。
-
-## GUI の起動
+次のコマンドで GUI を起動します。
 
 ```sh
 @command@ gui
 ```
 
-## 実機モーターへ接続する
+<img src="docs/images/gui-waveforms.png" width="760" alt="目標位置を切り替えながらモーターを動かし、位置・速度・トルクの波形を表示している画面">
 
-> [!WARNING]
-> モーターへ電源を入れる前に、軸に負荷や干渉物がないことと、緊急停止できる状態であることを確認してください。
+モーターに接続する手順は、[はじめての接続](docs/guide/getting-started.md)にあります。
 
-1. CAN 変換基板を接続し、モーターと同じビットレートを設定します。
-   - **Linux**: **Device manager** のリンク行でビットレートを選び、<kbd>Start at</kbd> を押します。起動済みのリンクはそのまま使えます。
-   - **Windows**: 画面左上の接続先でチャネルを選び、その下の速度欄でビットレートを選びます。チャネルを選べない場合は [WinUSB ドライバの割り当て](docs/guide/installation.md#winusb-ドライバの割り当て) を確認してください。
-2. 接続先でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。
-3. 見つかったモーターの下に、自動判定された通信方式（従来方式または V0）とファームウェア版が表示されます。
+接続した後の操作は、GitHub で公開しているガイドで説明しています。
 
-複数リンクを同時に使うときは <kbd>＋</kbd> から追加接続できます。抜去などで切れたリンクが同じ名前・同じ USB 基板で戻ると自動で再接続しますが、安全のため運転と周期送信は再開しません。
+- [運転と波形](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/guide/drive.md)
+- [設定](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/guide/parameters.md)
+- [保守とファームウェア更新](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/guide/maintenance.md)
+- [CAN アダプタの設定](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/guide/connection.md)
+- [CAN フレームの記録と送信](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/guide/can-frames.md)
+- [CANopen](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/guide/canopen.md)
+- [CLI](https://github.com/kotek-7/damiao-motor-debug-tool/blob/main/docs/guide/cli.md)
 
-## 実機なしで試す（Linux）
+更新とアンインストールの手順は、[インストール](docs/guide/installation.md)にあります。Windows で CAN アダプタを選択できない場合は、[WinUSB ドライバの割り当て](docs/guide/installation.md#winusb-ドライバの割り当て)を確認してください。
 
-1. **Device manager → Drivers → vcan** で仮想 CAN リンクを作成します。
-2. 接続先で作成したリンクを選び、<kbd>Connect</kbd> を押します。
-3. **Virtual motors** でプリセットを選び、<kbd>Start virtual motors</kbd> → <kbd>Discover</kbd> を押します。
+Windows 版は、実際のアダプタとモーターで十分に試していないため、接続や運転に失敗することがあります。失敗した場合は [Issue](https://github.com/kotek-7/damiao-motor-debug-tool/issues) で報告してください。
 
-## 主な画面
-
-| タブ | できること |
-|---|---|
-| **Drive and waveforms** | 7 モード運転（<kbd>Start periodic transmission</kbd> → <kbd>Enable</kbd>、<kbd>Disable</kbd> で遮断）、2 点計測、独自 CSV 保存・再表示 |
-| **Registers** | 従来 39 レジスタの一括読出・再読照合付き書込・TXT プリセット、V0 キー指定パラメータ。電源断後も保持するには無効状態で <kbd>Save to motor</kbd> |
-| **Maintenance** | 方式・機種に応じた同定、エンコーダ校正・出力軸テーブル検査・変調、V0 周波数掃引（ボーデ線図・CSV）、品質/高調波解析、FW 更新（回転操作には 4 桁確認コード） |
-| **CAN traffic** | 全チャネルの送受信（`TX request` / `TX echo` / `RX bus`）を最大 10 万件記録。絞り込み、機器時刻順並べ替え、CSV / XLSX 出力 |
-| **Raw CAN queue** | 任意フレーム列の間隔・回数指定送信と ID / 巡回数の自動加算 |
-| **CANopen** | EDS 読込（ローカルまたは `0x1021`）、SDO、NMT 監視・制御、PDO マッピング（8 B 検証・再読照合）、`0x2002` 運転 |
-| **Device manager** | Linux ではリンクの起動・停止・速度変更、両相ビットタイミングの計算・適用、SLCAN の割り当て、仮想 CAN（`vcan`）の作成・削除。Windows では `gs_usb` アダプタの状態とビットタイミング許容範囲の確認 |
-| **Reference** | モード別指令表、フィードバック配置、状態/障害一覧、レジスタ表（選択モーターの上限値を反映） |
-
-## オフライン復号（CAN 未接続）
-
-取得済みの 8 バイト応答フレームを 1 行で復号できます。
-
-```sh
-@command@ feedback 002 1101234567892A35 011:002
-```
-
-末尾の `MOS 42 °C winding 53 °C` がパワー素子と巻線の温度です。
-
-## ガイドと権利表示
-
-- [Getting Started（模擬モーター・実機への初回接続）](docs/guide/getting-started.md)
-- [インストール・更新・アンインストール](docs/guide/installation.md)
-- ライセンス・サードパーティ権利表示: GUI の **Display → About and licenses**
+ライセンスは、GUI の **Display** タブにある **About and licenses** で確認できます。

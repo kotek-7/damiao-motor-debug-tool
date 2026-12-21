@@ -6,16 +6,16 @@
 
 - [x] 1.1 `drive-and-registers.md` を `drive.md` と `parameters.md` に分けて書き起こし、操作名を GUI と照合する
 - [x] 1.2 `README.md` を書き起こし、導入コマンドを `installation.md` と照合する
-- [ ] 1.3 3 ページをユーザーに提示し、推敲の加減について確認を得る
+- [x] 1.3 3 ページをユーザーに提示し、推敲の加減について確認を得る
 
 ## 2. 利用者ガイドを書き直す
 
-- [ ] 2.1 `installation.md` を書き起こし、コマンドを配布スクリプトと照合する
-- [ ] 2.2 `getting-started.md` を書き起こし、vcan 上で書いたとおりに探索まで進むことを確認する
-- [ ] 2.3 `can-tools-and-canopen.md` を `connection.md`・`can-frames.md`・`canopen.md`・`cli.md` に分けて書き起こし、CLI の例を `--help` と照合する
-- [ ] 2.4 `maintenance-and-sweep.md` を `maintenance.md` として書き起こし、操作名を GUI と照合する
-- [ ] 2.5 `compatibility.md` を書き起こし、公式機能の対応・一部・対象外の判定が旧版と一致することを確認する
-- [ ] 2.6 `packaging/manual.md.in` を書き起こし、`@command@ gui` の単独行と、展開後のリンクが有効であることを確認する
+- [x] 2.1 `installation.md` を書き起こし、コマンドを配布スクリプトと照合する
+- [x] 2.2 `getting-started.md` を書き起こし、vcan 上で書いたとおりに探索まで進むことを確認する
+- [x] 2.3 `can-tools-and-canopen.md` を `connection.md`・`can-frames.md`・`canopen.md`・`cli.md` に分けて書き起こし、CLI の例を `--help` と照合する
+- [x] 2.4 `maintenance-and-sweep.md` を `maintenance.md` として書き起こし、操作名を GUI と照合する
+- [x] 2.5 `compatibility.md` を書き起こし、公式機能の対応・一部・対象外の判定が旧版と一致することを確認する
+- [x] 2.6 `packaging/manual.md.in` を書き起こし、`@command@ gui` の単独行と、展開後のリンクが有効であることを確認する
 
 ## 3. プロトコル仕様を書き直す
 
