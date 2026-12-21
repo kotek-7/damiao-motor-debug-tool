@@ -37,7 +37,7 @@
 
   <Fragment>
     <ComponentGroup Id="ProductComponents">
-      <Component Id="MainFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainFiles" Directory="INSTALLFOLDER" Guid="1A4E7B2C-9D31-4E5A-8F10-6C2B9A4D3E11">
         <RegistryValue Root="HKCU"
                        Key="Software\kotek-7\dm-tool"
                        Name="Installed"
@@ -60,7 +60,7 @@
         <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
       </Component>
 
-      <Component Id="DocsGuideFiles" Directory="DocsGuideFolder">
+      <Component Id="DocsGuideFiles" Directory="DocsGuideFolder" Guid="2B5F8C3D-0E42-4F6B-9A21-7D3C0B5E4F22">
         <RegistryValue Root="HKCU"
                        Key="Software\kotek-7\dm-tool"
                        Name="DocsGuide"
@@ -73,7 +73,7 @@
         <RemoveFolder Id="RemoveDocsFolder" Directory="DocsFolder" On="uninstall" />
       </Component>
 
-      <Component Id="DocsImagesFiles" Directory="DocsImagesFolder">
+      <Component Id="DocsImagesFiles" Directory="DocsImagesFolder" Guid="3C6A9D4E-1F53-407C-AB32-8E4D1C6F5033">
         <RegistryValue Root="HKCU"
                        Key="Software\kotek-7\dm-tool"
                        Name="DocsImages"
@@ -84,7 +84,7 @@
         <RemoveFolder Id="RemoveDocsImagesFolder" Directory="DocsImagesFolder" On="uninstall" />
       </Component>
 
-      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="4D7B0E5F-2064-418D-BC43-9F5E2D706144">
         <RegistryValue Root="HKCU"
                        Key="Software\kotek-7\dm-tool"
                        Name="StartMenuShortcut"
