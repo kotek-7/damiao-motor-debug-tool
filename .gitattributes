@@ -1,0 +1,2 @@
+# include_str!で埋め込むファイルや配布物の内容を、チェックアウトするOSによらず同じにする。
+* text=auto eol=lf
