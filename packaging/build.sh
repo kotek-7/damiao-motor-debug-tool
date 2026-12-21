@@ -15,12 +15,13 @@ cargo about generate --locked --fail --manifest-path crates/dm-tool/Cargo.toml -
     --features gui --output-file dist/stage/THIRD-PARTY.txt packaging/third-party.hbs
 bash packaging/check-notices.sh dist/stage/THIRD-PARTY.txt
 
-dist build --artifacts=local --tag "v$VERSION"
-archive=dm-tool-x86_64-unknown-linux-gnu.tar.gz
+target=x86_64-unknown-linux-gnu
+dist build --artifacts=local --target "$target" --tag "v$VERSION"
+archive="dm-tool-$target.tar.gz"
 (cd target/distrib && sha256sum -c "$archive.sha256")
 base="dm-tool-${VERSION}-linux-x86_64"
 cp "target/distrib/$archive" "$assets/$base.tar.gz"
-tar -xzf "target/distrib/$archive" --strip-components=1 -C dist/stage "dm-tool-x86_64-unknown-linux-gnu/dm-tool"
+tar -xzf "target/distrib/$archive" --strip-components=1 -C dist/stage "dm-tool-$target/dm-tool"
 # cargo installで導入した版のGUIは、この公開ファイルを開く。
 cp dist/stage/THIRD-PARTY.txt "$assets/dm-tool-$VERSION-third-party.txt"
 for format in deb rpm; do
