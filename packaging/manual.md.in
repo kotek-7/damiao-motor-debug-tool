@@ -1,6 +1,6 @@
 # DAMIAO Motor Debug Tool
 
-Linux（SocketCAN）向けの DAMIAO モーター設定・運転・保守・CAN 解析ツールです。
+Linux および Windows（`gs_usb`）向けの DAMIAO モーター設定・運転・保守・CAN 解析ツールです（Windows 版は実機でのテストを十分に行っていません）。
 
 <img src="docs/images/gui-waveforms.png" width="760" alt="位置速度モードでモーターを運転し、位置・速度・トルクのリアルタイム波形を表示している画面">
 
@@ -10,8 +10,8 @@ Linux（SocketCAN）向けの DAMIAO モーター設定・運転・保守・CAN 
 @command@ gui
 ```
 
-1. **Device manager** でモーターと同じ速度を選び、<kbd>Start at</kbd> でリンクを起動します（起動済みリンクはそのまま使えます）。実機なしで試す場合は **Device manager**（または `sudo @command@ link add-vcan vcan0`）で `vcan` リンクを作成します。
-2. 画面左上でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します（実機なしで試す場合は `vcan` に接続し、リンク行の下でプリセットを選んで <kbd>Start virtual motors</kbd> を押してから <kbd>Discover</kbd>。別端末の CLI からも同じ `vcan` 上の機器を観測できます）。
+1. **Linux**: **Device manager** でモーターと同じ速度を選び、<kbd>Start at</kbd> でリンクを起動します（起動済みリンクはそのまま使えます）。実機なしで試す場合は **Device manager**（または `sudo @command@ link add-vcan vcan0`）で `vcan` リンクを作成します。**Windows**: `gs_usb` アダプタ（CANable / candleLight 等）を接続し、画面左上でチャネルとビットレート（既定 1000 kbps）を選びます（`Unavailable` が出る場合は Zadig 等で WinUSB ドライバを割り当てます）。
+2. 画面左上でリンクを選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します（Linux で実機なしで試す場合は `vcan` に接続し、リンク行の下でプリセットを選んで <kbd>Start virtual motors</kbd> を押してから <kbd>Discover</kbd>）。
 3. 見つかったモーターの下に、自動判定された通信方式（従来方式または V0）とファームウェア版が表示されます。
 
 複数リンクを同時に使うときは <kbd>＋</kbd> から追加接続できます。抜去や外部停止で切れたリンクが同一名・同一 USB 基板で戻ると自動で再接続しますが、安全のため運転と周期送信は再開しません。
@@ -26,7 +26,7 @@ Linux（SocketCAN）向けの DAMIAO モーター設定・運転・保守・CAN 
 | **CAN traffic** | 全チャネルの送受信（`TX request` / `TX echo` / `RX bus`）を最大 10 万件記録。絞り込み、機器時刻順並べ替え、CSV / XLSX 出力 |
 | **Raw CAN queue** | 任意フレーム列の間隔・回数指定送信と ID / 巡回数の自動加算 |
 | **CANopen** | EDS 読込（ローカルまたは `0x1021`）、SDO、NMT 監視・制御、PDO マッピング（8 B 検証・再読照合）、`0x2002` 運転 |
-| **Device manager** | リンクの起動・停止・速度変更、両相ビットタイミング計算・適用、SLCAN 割当、仮想 CAN（`vcan`）作成・削除 |
+| **Device manager** | Linux: リンクの起動・停止・速度変更、両相ビットタイミング計算・適用、SLCAN 割当、仮想 CAN（`vcan`）作成・削除。Windows: `gs_usb` アダプタの識別情報・タイミング制限・WinUSB 状態確認 |
 | **Reference** | モード別指令表、フィードバック配置、状態/障害一覧、レジスタ表（選択モーターの上限値を反映） |
 
 ## オフライン復号（CAN 未接続）

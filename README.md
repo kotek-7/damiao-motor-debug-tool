@@ -4,11 +4,12 @@
 
 # DAMIAO Motor Debug Tool
 
-**Linux SocketCAN 向けの DAMIAO モーター設定・運転・保守・CAN 解析ツール**
+**Linux / Windows（`gs_usb`）向けの DAMIAO モーター設定・運転・保守・CAN 解析ツール**
 
 [![Release](https://img.shields.io/github/v/release/kotek-7/damiao-motor-debug-tool?label=release&color=4f7fc4)](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/kotek-7/damiao-motor-debug-tool/ci.yml?branch=main&label=CI)](https://github.com/kotek-7/damiao-motor-debug-tool/actions/workflows/ci.yml)
-[![Linux SocketCAN](https://img.shields.io/badge/Linux-SocketCAN%20x86__64-a5c249?logo=linux&logoColor=white)](docs/guide/installation.md)
+[![Linux](https://img.shields.io/badge/Linux-x86__64-a5c249?logo=linux&logoColor=white)](docs/guide/installation.md)
+[![Windows gs_usb](https://img.shields.io/badge/Windows-gs__usb%20x86__64-0078d4?logo=windows&logoColor=white)](docs/guide/installation.md)
 [![License: MIT](https://img.shields.io/github/license/kotek-7/damiao-motor-debug-tool?color=8795a1)](LICENSE)
 
 [主な機能](#主な機能) · [インストール](#インストール) · [クイックスタート](#クイックスタート) · [ドキュメント](#ドキュメント)
@@ -20,7 +21,7 @@
 </div>
 
 > [!NOTE]
-> 本ツールは **Linux（SocketCAN）専用** です。Windows、UART 経路（シリアル端末・UART 経由の保守/更新）、変換基板（USB2FDCAN）自体の設定・FW 更新、および FW のクラウド検索・ダウンロードは対象外です。詳細は [公式 DMTool との機能対応表](docs/guide/compatibility.md) を参照してください。
+> 本ツールは **Linux** および **Windows（`gs_usb`）** に対応しています。Windows 版は実機でのテストを十分に行っていないため、問題があれば報告してください。macOS、Windows での仮想モーターおよび `gs_usb` 以外の変換基板、UART 経路（シリアル端末・UART 経由の保守/更新）、変換基板（USB2FDCAN）自体の設定・FW 更新、および FW のクラウド検索・ダウンロードは対象外です。詳細は [公式 DMTool との機能対応表](docs/guide/compatibility.md) を参照してください。
 
 ---
 
@@ -28,7 +29,7 @@
 
 | 領域 | できること |
 |---|---|
-| **探索・複数チャネル接続** | 複数の SocketCAN / SLCAN リンクを同時接続し、`0x00`–`0x7F` のモーターを探索。従来方式・V0 を自動判定し、リンク抜去後の自動再接続にも対応 |
+| **探索・複数チャネル接続** | 複数の CAN リンク（Linux の SocketCAN / SLCAN、Windows の `gs_usb`）を同時接続し、`0x00`–`0x7F` のモーターを探索。従来方式・V0 を自動判定し、抜去後の自動再接続にも対応 |
 | **運転・波形解析** | MIT / Position–velocity / Velocity / PVT / CSP / CSV / CST の 7 モード運転、リアルタイム波形描画、2 点間の変化量・傾き計測、波形 CSV の保存と再表示 |
 | **設定・プリセット** | 従来 39 レジスタの一括読出・書込後の再読照合・不揮発保存、公式 DMTool 互換 TXT プリセット入出力、V0 キー指定パラメータの読み書き・保存・初期化 |
 | **保守・周波数掃引・解析** | パラメータ同定、エンコーダ校正・出力軸テーブル検査・変調、従来機種別手順（F12/6012・H6215 等）、V0 周波数掃引（ボーデ線図・余裕計算・CSV）、品質/高調波解析、FW 更新 |
@@ -65,7 +66,14 @@ mise use -g 'github:kotek-7/damiao-motor-debug-tool[asset_pattern=dm-tool-*-linu
 
 </details>
 
-Cargo からのビルド、`.tar.gz` 展開、チェックサム検証、更新・アンインストール、動作要件の詳細は **[インストールガイド](docs/guide/installation.md)** を参照してください。
+<details>
+<summary><b>Windows（ZIP アーカイブ・gs_usb）</b></summary>
+
+[最新リリース](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) から `dm-tool-*-windows-x86_64.zip` をダウンロードして展開し、`dm-tool.exe gui` を実行します（必要に応じて Zadig 等でアダプタに WinUSB ドライバを割り当てます）。
+
+</details>
+
+Cargo からのビルド、`.tar.gz` / `.zip` 展開、チェックサム検証、更新・アンインストール、動作要件の詳細は **[インストールガイド](docs/guide/installation.md)** を参照してください。
 
 ---
 
@@ -87,8 +95,8 @@ dm-tool gui
 
 ### 2. 実機モーターへ接続する
 
-1. CAN 変換基板を接続し、**Device manager → CAN links** でモーターと同じビットレートを選んで <kbd>Start at</kbd> を押します。SLCAN 基板は **Drivers → SLCAN** でポートと速度を選んで <kbd>Attach</kbd> を押します。起動済みのリンクはそのまま使えます。
-2. 画面左上でリンク（例: `can0`）を選び、<kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。
+1. **Linux**: CAN 変換基板を接続し、**Device manager → CAN links** でモーターと同じビットレートを選んで <kbd>Start at</kbd> を押します（SLCAN 基板は **Drivers → SLCAN** で割り当てます）。**Windows**: `gs_usb` 変換基板（CANable / candleLight 等）を接続し、画面左上でチャネルとビットレート（既定 1000 kbps）を選びます。
+2. <kbd>Connect</kbd> → <kbd>Discover</kbd> を押します。
 3. 見つかったモーター（`ESC · Master` と判定された通信方式・FW 版）を選び、運転や設定を行います。
 
 仮想 CAN（`vcan0`）を使った模擬モーターの運用や初回接続の詳しい手順は **[Getting Started](docs/guide/getting-started.md)** にまとめています。
@@ -110,7 +118,7 @@ ESC 011 state 1 position 291 velocity 1110 torque 1929 (raw) MOS 42 °C winding 
 
 | ドキュメント | 内容 |
 |---|---|
-| **[インストール](docs/guide/installation.md)** | Ubuntu / Fedora / mise / Cargo / tar.gz の導入・更新・削除と動作要件 |
+| **[インストール](docs/guide/installation.md)** | Linux（Ubuntu / Fedora / mise / Cargo / tar.gz）および Windows（ZIP / Cargo）の導入・更新・削除と動作要件 |
 | **[Getting Started](docs/guide/getting-started.md)** | 仮想 CAN（`vcan`）上の模擬モーター・外部クライアント観測・実機初回接続までのステップ |
 | **[運転・波形・設定](docs/guide/drive-and-registers.md)** | 7 モード運転、波形計測・CSV、従来 39 レジスタ、V0 パラメータ、TXT プリセット |
 | **[保守・周波数掃引・FW 更新](docs/guide/maintenance-and-sweep.md)** | 同定、校正、出力軸検査、変調、従来機種別手順、周波数掃引、高調波解析、FW 更新 |

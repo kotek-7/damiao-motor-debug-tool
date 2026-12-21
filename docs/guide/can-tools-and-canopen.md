@@ -8,7 +8,7 @@ Device manager によるリンク設定と手動ビットタイミング、複�
 
 ## Device manager と手動ビットタイミング
 
-**Device manager** タブでは、**CAN links** でリンクの状態を確認し、速度変更・起動・停止を行えます。**Drivers** では gs_usb のリンク確認、SLCAN のポート割り当て、vcan の作成ができます。
+**Device manager** タブでは、Linux では **CAN links** でリンクの状態確認・速度変更・起動・停止を、**Drivers** で gs_usb 確認・SLCAN 割当・vcan 作成を行えます。Windows では検出済み `gs_usb` アダプタの識別情報・クロック・許容タイミング範囲・WinUSB ドライバ状態を確認できます（接続速度と手動ビットタイミングは接続バーで指定します）。
 
 <img src="../images/gui-devices.png" width="820" alt="Device manager タブで CAN links と Drivers の vcan 作成欄を表示している画面">
 
@@ -26,7 +26,11 @@ Device manager によるリンク設定と手動ビットタイミング、複�
 端末から直接適用する例:
 
 ```sh
+# Linux（root 権限が必要）
 sudo dm-tool link up can0 --timing brp=3,prop-seg=6,phase-seg1=7,phase-seg2=2,sjw=1
+
+# Windows（接続時に指定）
+dm-tool.exe discover gsusb0 --timing brp=3,prop-seg=6,phase-seg1=7,phase-seg2=2,sjw=1
 ```
 
 CAN FD のデータ相を併用する場合は `--data-timing`（または `--data-bitrate`）を追加します。
@@ -110,12 +114,23 @@ dm-tool preview-frame std 123 classic 2 00FF
 ```
 
 <details>
-<summary><b>Linux CAN 操作・模擬・デスクトップ統合コマンド一覧</b></summary>
+<summary><b>CAN 操作・模擬・デスクトップ統合コマンド一覧</b></summary>
 
 ```sh
-# リンク列挙と能力確認
-dm-tool interfaces
+# リンク列挙と能力確認（Linux / Windows 共通）
+dm-tool interfaces --details
 
+# モーター探索・レジスタ操作（Linux / Windows 共通。Windows では --bitrate / --data-bitrate / --timing 指定可、既定 1000000）
+dm-tool discover can0
+dm-tool read can0 01 00 0E
+dm-tool write can0 01 00 18 1500
+dm-tool save can0 01 00
+
+# 任意フレーム送信・ファイルキュー送信（Linux / Windows 共通）
+dm-tool send can0 std 123 classic 2 00FF
+dm-tool queue can0 frames.txt 2 100
+
+# 以下は Linux のみ
 # リンク管理（root 権限が必要）
 sudo dm-tool link up can0 --bitrate 1000000
 sudo dm-tool link up can0 --bitrate 1000000 --data-bitrate 5000000
@@ -124,16 +139,6 @@ sudo dm-tool link add-vcan vcan0
 sudo dm-tool link delete-vcan vcan0
 sudo dm-tool link attach-slcan /dev/ttyACM0 slcan0 1000000
 sudo dm-tool link detach-slcan slcan0
-
-# モーター探索・レジスタ操作
-dm-tool discover can0
-dm-tool read can0 01 00 0E
-dm-tool write can0 01 00 18 1500
-dm-tool save can0 01 00
-
-# 任意フレーム送信・ファイルキュー送信
-dm-tool send can0 std 123 classic 2 00FF
-dm-tool queue can0 frames.txt 2 100
 
 # 仮想リンク向け模擬モーター（shared / distinct / dm3520 / canopen / v0）
 dm-tool simulate vcan0 dm3520

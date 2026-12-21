@@ -2,10 +2,10 @@
 
 # インストール
 
-x86_64 Linux 環境への `dm-tool`（GUI・CLI 統合バイナリ）の導入、更新、削除、および動作要件をまとめています。
+x86_64 Linux および Windows（`gs_usb`）環境への `dm-tool`（GUI・CLI 統合バイナリ）の導入、更新、削除、および動作要件をまとめています。
 
 > [!NOTE]
-> 配布バイナリの対象は **x86_64 Linux（glibc 2.39 以降）** です。Windows や macOS 向けの配布はありません。
+> 配布バイナリの対象は **x86_64 Linux（glibc 2.39 以降）** および **x86_64 Windows（`gs_usb`）** です。Windows 版は実機でのテストを十分に行っていないため、問題があれば報告してください。macOS 向けの配布はありません。
 
 ---
 
@@ -15,9 +15,10 @@ x86_64 Linux 環境への `dm-tool`（GUI・CLI 統合バイナリ）の導入�
 |---|---|---|---|
 | **APT リポジトリ** | Ubuntu 24.04 以降 | 自動 | `apt upgrade` |
 | **RPM パッケージ** | Fedora 44 以降 | 自動 | 新版 RPM で上書き |
-| **mise** | ツール管理に `mise` を使用している環境 | `postinstall` で自動 | `mise use` |
-| **Cargo** | ソースからビルドしたい環境 / CLI のみ導入 | `dm-tool desktop install` | 再インストール |
-| **tar.gz アーカイブ** | 管理者権限なしで任意ディレクトリに置きたい環境 | `./dm-tool desktop install` | 再展開 |
+| **Windows ZIP アーカイブ** | x86_64 Windows（`gs_usb` アダプタ） | なし（展開先から起動） | 再展開 |
+| **mise** | ツール管理に `mise` を使用している環境（Linux） | `postinstall` で自動 | `mise use` |
+| **Cargo** | ソースからビルドしたい環境 / CLI のみ導入 | Linux は `dm-tool desktop install` | 再インストール |
+| **tar.gz アーカイブ** | 管理者権限なしで任意ディレクトリに置きたい環境（Linux） | `./dm-tool desktop install` | 再展開 |
 
 ---
 
@@ -45,7 +46,34 @@ sudo rm /etc/apt/sources.list.d/dm-tool.sources
 
 ---
 
-## その他の導入方法
+## Windows（ZIP アーカイブ・`gs_usb`）
+
+> [!NOTE]
+> Windows 版は `gs_usb` 互換アダプタ（CANable / candleLight 等）を対象としており、実機でのテストはまだ十分に行っていません。
+
+1. [最新リリース](https://github.com/kotek-7/damiao-motor-debug-tool/releases/latest) から `dm-tool-<版>-windows-x86_64.zip` と `SHA256SUMS` をダウンロードします。
+2. PowerShell でチェックサムを検証して任意のフォルダへ展開します。
+
+```powershell
+$zip = "dm-tool-<版>-windows-x86_64.zip"
+(Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+Select-String -Path SHA256SUMS -Pattern $zip
+Expand-Archive -Path $zip -DestinationPath .\dm-tool
+```
+
+3. 展開先ディレクトリで動作確認と GUI 起動を行います。
+
+```powershell
+.\dm-tool\dm-tool.exe feedback 002 1101234567892A35 011:002
+.\dm-tool\dm-tool.exe gui
+```
+
+- **WinUSB ドライバ**: 多くの candleLight 互換基板は WCID により WinUSB ドライバが自動割当されます。**Device manager** で `Unavailable` と表示される場合は、[Zadig](https://zadig.akeo.ie/) 等で対象インターフェースに `WinUSB` ドライバを割り当て、他の CAN ツールを閉じてから再読込してください。
+- **更新・アンインストール**: 新版 ZIP で上書き展開して更新し、展開ディレクトリを削除してアンインストールします。
+
+---
+
+## その他の導入方法（Linux / Cargo）
 
 以下の手順では、あらかじめ導入したいバージョンを変数へ設定しておきます。最新版を使う場合はそのまま実行し、特定の版を指定したい場合は `tag` にリリースタグ（例: `v0.7.0`）を設定してください。
 
@@ -152,15 +180,16 @@ dm-tool gui
 
 ## 動作要件と依存ツール
 
-`.deb` / `.rpm` パッケージでは必要な依存関係が自動で導入されます。`mise`・Cargo・`.tar.gz` で導入する場合は、用途に応じて以下の環境を OS 側で用意してください。
+`.deb` / `.rpm` パッケージでは必要な依存関係が自動で導入されます。`mise`・Cargo・`.tar.gz`（Linux）や Windows で導入する場合は、用途に応じて以下の環境を用意してください。
 
 | 機能 | 必要な環境・ツール |
 |---|---|
-| **GUI 描画** | X11 または Wayland セッション、OpenGL / EGL ドライバ、XKB ライブラリ |
-| **SocketCAN の列挙** | `iproute2`（`ip` コマンド） |
-| **GUI からのリンク起動・速度変更** | `pkexec`（polkit） |
-| **SLCAN シリアル基板の割り当て** | `can-utils`（`slcand`） |
-| **メニュー登録・GUI からマニュアルを開く** | `xdg-utils` |
+| **Linux GUI 描画** | X11 または Wayland セッション、OpenGL / EGL ドライバ、XKB ライブラリ |
+| **Linux CAN 列挙** | `iproute2`（`ip` コマンド） |
+| **Linux GUI からのリンク起動・速度変更** | `pkexec`（polkit） |
+| **Linux SLCAN シリアル基板の割り当て** | `can-utils`（`slcand`） |
+| **Linux メニュー登録・GUI からマニュアルを開く** | `xdg-utils` |
+| **Windows `gs_usb` 接続** | 64 bit Windows、OpenGL 対応 GPU ドライバ、対象アダプタへの WinUSB ドライバ割当（未割当時は Zadig 等） |
 
 ---
 

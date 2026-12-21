@@ -2,7 +2,7 @@
 
 # Getting Started
 
-仮想 CAN（`vcan`）上の模擬モーターを使った安全な初回体験から、外部クライアントでの同時観測、実機 CAN 変換基板への初回接続とモーター探索までの流れを解説します。
+仮想 CAN（`vcan`、Linux）上の模擬モーターを使った安全な初回体験から、外部クライアントでの同時観測、実機 CAN 変換基板（Linux および Windows の `gs_usb`）への初回接続とモーター探索までの流れを解説します。
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,10 @@ flowchart LR
 
 ---
 
-## 1. 仮想 CAN（`vcan`）上の模擬モーターで試す
+## 1. 仮想 CAN（`vcan`）上の模擬モーターで試す（Linux）
+
+> [!NOTE]
+> 仮想 CAN（`vcan`）と模擬モーター（`dm-tool simulate`）は Linux のみ対応しています。Windows で実機へ接続する場合は [3. 実機モーターへ初めて接続する](#3-実機モーターへ初めて接続する) へ進んでください。
 
 実機モーターや CAN 変換基板がなくても、Linux の仮想 CAN インターフェース（`vcan`）を用意すれば全画面の操作感を試せます。操作の順番は実機と同じです。`vcan0` を起動して接続し、モーターの電源を入れる代わりに模擬モーターを起動してから探索します。GUI は選んだプリセットを別プロセス（`dm-tool simulate`）として起動し、通常の SocketCAN 接続で通信します。
 
@@ -88,7 +91,9 @@ dm-tool simulate vcan0 distinct
 > [!WARNING]
 > モーターへ電源を入れる前に、軸に負荷や干渉物がないことと、緊急停止できる状態であることを確認してください。
 
-### ステップ 1: CAN リンクを起動する
+### ステップ 1: CAN リンクを準備する
+
+#### Linux
 
 CAN 変換基板を PC へ接続し、**Device manager** タブを開きます。
 
@@ -101,9 +106,17 @@ CAN 変換基板を PC へ接続し、**Device manager** タブを開きます�
 sudo dm-tool link up can0 --bitrate 1000000
 ```
 
+#### Windows（`gs_usb`）
+
+> [!NOTE]
+> Windows 版は `gs_usb` アダプタ（CANable / candleLight 等）に対応しています。実機でのテストはまだ十分に行っていません。
+
+1. `gs_usb` アダプタを PC に接続し、`dm-tool.exe gui` を起動します（**Device manager** で `Unavailable` が出る場合は WinUSB ドライバの割当と他ツールの終了を確認してください）。
+2. 画面左上の接続先で検出されたチャネル（例: `gsusb0`）を選び、直下の速度欄でモーターと同じビットレート（既定 `1000 kbps`、FD 対応機はデータ相速度や **Bit timing** も指定可能）を選びます。
+
 ### ステップ 2: 接続してモーターを探索する
 
-1. 画面左上の接続先でリンク（例: `can0`）を選び、<kbd>Connect</kbd> を押します。
+1. 画面左上の接続先でリンク（例: Linux は `can0`、Windows は `gsusb0`）を選び、<kbd>Connect</kbd> を押します。
 2. <kbd>Discover</kbd> を押すと、ESC ID `0x00`–`0x7F` を走査して応答したモーターを列挙します。
 3. 見つかったモーターは `ESC 001 · Master 000` のように表示され、その下に自動判定された通信方式（従来方式または V0）とファームウェア版が表示されます。
 

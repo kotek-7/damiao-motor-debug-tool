@@ -13,23 +13,24 @@ Cargo ワークスペースは 4 つのクレートで構成され、`[workspace
 ```mermaid
 flowchart LR
     UI["dm-tool GUI / CLI"] --> W["チャネルごとの通信ワーカー"]
-    UI -.->|"子プロセス (dm-tool simulate)"| SIMP["dm-tool simulate"]
+    UI -.->|"子プロセス (Linux: dm-tool simulate)"| SIMP["dm-tool simulate"]
     W --> M["dm-motor (Motor / maintenance / canopen)"]
-    W --> C["can (SocketCAN 抽象化)"]
+    W --> C["can (timing / gs_usb 電文 / OS 抽象化)"]
     SIMP --> SIM["dm-motor-sim (Axis / SimulatedNode / Bus)"]
     SIMP --> C
     SIM --> M
     SIM --> C
     M --> C
-    C --> S["Linux SocketCAN"]
-    UI -.->|"pkexec / sudo"| L["dm-tool link"]
+    C --> S["Linux: SocketCAN"]
+    C --> WUSB["Windows: gs_usb (nusb / WinUSB)"]
+    UI -.->|"Linux: pkexec / sudo"| L["dm-tool link"]
     L -->|"Netlink"| K["速度・タイミング・FD・vcan"]
     L --> D["slcand"]
 ```
 
 | クレート | 主な責務 | 独立して成立する利用例 |
 |---|---|---|
-| **`can`** | リンク列挙・開閉、標準/拡張 ID、Classic（データ/RTR）と FD（BRS・受信 ESI）、期限付き送受信、ハードウェア/OS 受信時刻。接続ごとにリンク能力を照会し、期限超過・切断・OS エラー・能力不足を区別 | 任意の CAN 機器と 1 フレーム送受信。モーター知識・周期スレッド・OS リンク変更を不要とする |
+| **`can`** | リンク列挙・開閉（Linux SocketCAN / Windows `gs_usb`）、共通ビットタイミング計算（`timing`）、OS 非依存 `gs_usb` 電文層、標準/拡張 ID、Classic（データ/RTR）と FD（BRS・受信 ESI）、期限付き送受信、ハードウェア/OS 受信時刻。接続ごとに能力を照会し、期限超過・切断・未応答・バスオフ・OS エラー・能力不足を区別 | 任意の CAN 機器と 1 フレーム送受信。モーター知識・周期スレッド・OS リンク変更を不要とする |
 | **`dm-motor`** | I/O のない codec・機種別レジスタ・ID/応答照合。`Motor`（指令生成と受信解釈）、`Controller`（単一接続の送受信と期限待ち）、`canopen`（EDS・短縮/分割 SDO・NMT・PDO）、`maintenance`（V0 パラメータ・同定・校正・変調・掃引・FW 更新・従来機種別手順の状態機械と高調波解析） | 既存制御ループへ複数 `Motor` を組み込む、または `Controller` 単体で CLI / 制御プログラムを構築。GUI 依存なし |
 | **`dm-motor-sim`** | 1 台分の仮想モーター（`Axis`、状態・V0 再構成器・保守応答）、CANopen ノード（`SimulatedNode`・同梱 EDS・Heartbeat 期限管理）、機器単位で登録・解除できる仮想バス（`Bus`）とオフライン試験用 `Loopback`。`can` と `dm-motor` のみに依存し、GUI・clap・SocketCAN ループに依存しない | 実機や `vcan` なしでモーター 1 台または複数台の応答を検証、あるいは任意の CAN トランスポートへ接続 |
 | **`dm-tool`** | GUI（eframe / egui）、通信ワーカー、10 万件 CAN アナライザー、Device manager、CLI サブコマンド、5 プリセット構築と `simulate` 実行ループ。アナライザーは生の `can` 型で他社 ID も記録 | 1 チャネルのソケット所有者は 1 ワーカー。GUI は接続済み `vcan` に模擬モーターの別プロセスを起動し、通常の SocketCAN 経路で通信 |
@@ -47,7 +48,7 @@ GUI はリンクごとに 1 つのチャネルを開き、各チャネルが独�
 - **優先順位とバックプレッシャー**: ワーカーは受信フレームをまずモーター/プロトコル処理へ渡し、同じ時刻・チャネルのイベントをアナライザーへ複製します。表示履歴（最大 10 万件）や UI 通知キューが満杯でも、受信照合や停止要求はブロックせず、あふれた件数を欠落数として表示します。
 - **応答待ちと周期送信の両立**: 送信要求・ローカル送信エコー・機器応答を別イベントとして扱います。応答待ちの要求（レジスタ読書き、CANopen SDO、保守手順など）は 1 件ずつ逐次処理しつつ、その間も周期送信・単発送信・送信キューを止めません。周期に遅れた分はバースト送信せず次の時刻へ進みます。
 - **プロトコル自動判定と V0 組立**: モーター選択時に [通信方式の自動判定](../protocol/can-protocol.md#探索とプロトコルの自動識別) を実行して接続中保持します。V0 返信候補 ID（`0x7B0 + E`、`0x7FD`、`0x7FE`）は 1 つの組立バッファへ投入し、先頭 `0x5A`・長さ・CRC-8 が合わない部分は 1 バイトずつ読み飛ばします。
-- **受信時刻（`SO_TIMESTAMPING`）**: ハードウェア時刻とカーネル受信時刻を要求し、機器時刻があれば採用します。基板時計の原点はリンクごとに独立するため、機器時刻順の並べ替えはチャネル単位で行います。
+- **受信時刻（Linux `SO_TIMESTAMPING` / Windows `gs_usb` HW タイムスタンプ）**: ハードウェア時刻が取得できれば採用し（`gs_usb` の 32 bit マイクロ秒タイマーはチャネル内で 64 bit 連続展開）、取得できない場合はホスト受信時刻を使います。基板時計の原点はリンクごとに独立するため、機器時刻順の並べ替えはチャネル単位で行います。
 
 ---
 

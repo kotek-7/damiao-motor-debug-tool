@@ -29,7 +29,8 @@ cargo build --locked --workspace --all-features
 | **vcan 別プロセス試験** | 2 チャネル間の FD/BRS 往復・送信エコー・分離、模擬モーター別プロセスとの読書・タイムアウト | Linux、`iproute2`、専用 `vcan` 2 本 |
 | **QEMU ゲスト試験** | ゲスト内でのリンク切断・自動再接続、仮想リンク作成/削除、擬似端末での SLCAN 割当/送受信/解除 | QEMU、カーネル・モジュール（[ci.yml](../../.github/workflows/ci.yml) 参照） |
 | **Orca 読み上げ試験（手動）** | Xvfb + D-Bus 環境でキーボードのみによる全主要画面操作と AT-SPI / Orca 発話検証 | Xvfb、D-Bus、Orca、Speech Dispatcher、eSpeak NG、PyGObject、専用 `vcan` または QEMU ゲスト |
-| **配布パッケージ検証** | `.deb` / `.rpm` / `.tar.gz` 生成、SHA-256 照合、Ubuntu / Fedora コンテナでの導入・GUI 起動・削除 | `cargo-dist`、`nfpm`、`cargo-about`、Docker |
+| **Windows CI 検証** | `windows-latest` での `clippy`（2 通り）・単体試験・オフライン CLI スモーク・`.zip` 配布物生成と展開確認 | GitHub Actions（`windows-latest`、実機 `gs_usb` 検証は含まない） |
+| **配布パッケージ検証** | Linux の `.deb` / `.rpm` / `.tar.gz` と Windows の `.zip` 生成、SHA-256 照合、導入・CLI/GUI 起動・削除 | `cargo-dist`、`nfpm`、`cargo-about`、Docker / PowerShell |
 
 ### 1. 仮想 CAN（`vcan`）での別プロセス試験
 
@@ -96,11 +97,15 @@ Ubuntu で使う読み上げ用パッケージは `xvfb`、`xauth`、`x11-utils`
 # 変更履歴検証
 bash packaging/test-changelog.sh
 
-# 配布アーカイブ・deb・rpm・権利表示・SHA256SUMS の生成
+# 配布アーカイブ・deb・rpm・権利表示・SHA256SUMS の生成（Linux）
 bash packaging/build.sh dist/candidates
 
 # Ubuntu 24.04 / Fedora 44 コンテナでの導入・CLI・GUI 起動・削除検証
 bash packaging/test-distribution.sh dist/candidates
+
+# Windows 配布アーカイブ（.zip）の生成と展開・CLI スモーク検証（PowerShell）
+pwsh -File packaging/build-windows.ps1 dist/candidates-windows
+pwsh -File packaging/test-distribution-windows.ps1 dist/candidates-windows
 ```
 
 ---
