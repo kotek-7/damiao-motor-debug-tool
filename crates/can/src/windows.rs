@@ -9,9 +9,9 @@ use crate::{
     Channel, Frame, Origin, Reception, TransportError,
     gs_usb::{
         self, BREQ_BITTIMING, BREQ_BT_CONST, BREQ_BT_CONST_EXT, BREQ_DATA_BITTIMING,
-        BREQ_DEVICE_CONFIG, BREQ_HOST_FORMAT, BREQ_MODE, BitTimingConst, DecodedPacket,
-        DeviceConfig, EchoTracker, FD_PAYLOAD_SIZE, HEADER_SIZE, MODE_RESET, MODE_START,
-        OpenConfig, TIMESTAMP_SIZE, TimestampUnwrapper,
+        BREQ_DEVICE_CONFIG, BREQ_HOST_FORMAT, BREQ_MODE, BitTimingConst, CLASSIC_PAYLOAD_SIZE,
+        DecodedPacket, DeviceConfig, EchoTracker, FD_PAYLOAD_SIZE, HEADER_SIZE, MODE_RESET,
+        MODE_START, OpenConfig, TIMESTAMP_SIZE, TimestampUnwrapper,
     },
     timing::Reported,
 };
@@ -92,8 +92,8 @@ struct SharedDevice {
     instance_id: String,
     usb_interface: nusb::Interface,
     interface_number: u8,
+    in_endpoint: Mutex<Option<nusb::Endpoint<Bulk, In>>>,
     out_endpoint: Mutex<nusb::Endpoint<Bulk, Out>>,
-    max_out_packet_size: usize,
     device_config: DeviceConfig,
     bt_const: BitTimingConst,
     channels: Mutex<HashMap<u8, Arc<ChannelState>>>,
@@ -102,6 +102,23 @@ struct SharedDevice {
 }
 
 impl SharedDevice {
+    fn ensure_reader(self: &Arc<Self>) {
+        let mut guard = self.reader.lock().unwrap();
+        if guard.is_some() {
+            return;
+        }
+        if let Some(ep_in) = self.in_endpoint.lock().unwrap().take() {
+            let hw_timestamp = self.bt_const.supports_hw_timestamp();
+            let supports_fd = self.bt_const.supports_fd();
+            *guard = Some(spawn_reader(
+                Arc::clone(self),
+                ep_in,
+                hw_timestamp,
+                supports_fd,
+            ));
+        }
+    }
+
     fn stop_reader(&self) {
         self.stop.store(true, Ordering::Release);
         if let Some(handle) = self.reader.lock().unwrap().take() {
@@ -407,9 +424,15 @@ fn spawn_reader(
     shared: Arc<SharedDevice>,
     mut ep_in: nusb::Endpoint<Bulk, In>,
     hw_timestamp: bool,
+    supports_fd: bool,
 ) -> JoinHandle<()> {
     let max_pkt = ep_in.max_packet_size().max(1);
-    let min_frame = HEADER_SIZE + FD_PAYLOAD_SIZE + TIMESTAMP_SIZE;
+    let payload_size = if supports_fd {
+        FD_PAYLOAD_SIZE
+    } else {
+        CLASSIC_PAYLOAD_SIZE
+    };
+    let min_frame = HEADER_SIZE + payload_size + TIMESTAMP_SIZE;
     let buf_len = min_frame.div_ceil(max_pkt) * max_pkt;
 
     thread::spawn(move || {
@@ -548,16 +571,14 @@ fn open_or_reuse_device(selected: &Interface) -> Result<Arc<SharedDevice>, Trans
     let ep_out = usb_interface
         .endpoint::<Bulk, Out>(ep_out_addr)
         .map_err(|e| TransportError::Io(nusb_io_error(e)))?;
-    let max_out_packet_size = ep_out.max_packet_size();
     let interface_number = usb_interface.interface_number();
-    let hw_timestamp = bt_const.supports_hw_timestamp();
 
     let shared = Arc::new(SharedDevice {
         instance_id: selected.instance_id.clone(),
         usb_interface,
         interface_number,
+        in_endpoint: Mutex::new(Some(ep_in)),
         out_endpoint: Mutex::new(ep_out),
-        max_out_packet_size,
         device_config,
         bt_const,
         channels: Mutex::new(HashMap::new()),
@@ -565,8 +586,6 @@ fn open_or_reuse_device(selected: &Interface) -> Result<Arc<SharedDevice>, Trans
         reader: Mutex::new(None),
     });
 
-    let handle = spawn_reader(Arc::clone(&shared), ep_in, hw_timestamp);
-    *shared.reader.lock().unwrap() = Some(handle);
     registry.insert(selected.instance_id.clone(), Arc::downgrade(&shared));
     Ok(shared)
 }
@@ -649,6 +668,9 @@ impl Connection {
                     &gs_usb::encode_bit_timing(data_timing),
                 )?;
             }
+            // Start the Bulk-IN reader after channel reset/timing setup and before
+            // MODE_START so initial frames/echoes are captured without racing reset.
+            device.ensure_reader();
             let flags = gs_usb::start_flags(device.bt_const.features, fd_active);
             control_out(
                 &device.usb_interface,
@@ -763,12 +785,12 @@ impl Channel for Connection {
             }
         };
 
-        let pad_to = self
-            .device
-            .bt_const
-            .requires_padding()
-            .then_some(self.device.max_out_packet_size);
-        let bytes = gs_usb::encode_tx_frame(self.channel, echo_id, frame, pad_to);
+        let bytes = gs_usb::encode_tx_frame(
+            self.channel,
+            echo_id,
+            frame,
+            self.device.bt_const.requires_lpc546xx_quirk(),
+        );
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .unwrap_or(Duration::from_millis(1));

@@ -37,6 +37,8 @@ pub const FEATURE_IDENTIFY: u32 = 1 << 5;
 pub const FEATURE_USER_ID: u32 = 1 << 6;
 pub const FEATURE_PAD_PKTS_TO_MAX_PKT_SIZE: u32 = 1 << 7;
 pub const FEATURE_FD: u32 = 1 << 8;
+/// Workaround for LPC546XX USB erratum USB.15 (host appends 1 zero byte to TX frames).
+pub const FEATURE_REQ_USB_QUIRK_LPC546XX: u32 = 1 << 9;
 pub const FEATURE_BT_CONST_EXT: u32 = 1 << 10;
 pub const FEATURE_BERR_REPORTING: u32 = 1 << 12;
 
@@ -162,8 +164,8 @@ impl BitTimingConst {
         self.features & FEATURE_BT_CONST_EXT != 0
     }
 
-    pub fn requires_padding(&self) -> bool {
-        self.features & FEATURE_PAD_PKTS_TO_MAX_PKT_SIZE != 0
+    pub fn requires_lpc546xx_quirk(&self) -> bool {
+        self.features & FEATURE_REQ_USB_QUIRK_LPC546XX != 0
     }
 }
 
@@ -214,13 +216,14 @@ pub fn encode_mode(mode: u32, flags: u32) -> [u8; 8] {
 }
 
 /// Compute `GS_CAN_MODE_START` flags from advertised features and whether FD is enabled.
+///
+/// `FEATURE_PAD_PKTS_TO_MAX_PKT_SIZE` is intentionally omitted (matching Linux
+/// `gs_usb.c`) so devices send short packets on Bulk-IN and each frame completes
+/// immediately without combining multiple Classic CAN frames into one read buffer.
 pub fn start_flags(features: u32, fd: bool) -> u32 {
     let mut flags = 0u32;
     if features & FEATURE_HW_TIMESTAMP != 0 {
         flags |= FEATURE_HW_TIMESTAMP;
-    }
-    if features & FEATURE_PAD_PKTS_TO_MAX_PKT_SIZE != 0 {
-        flags |= FEATURE_PAD_PKTS_TO_MAX_PKT_SIZE;
     }
     if fd && features & FEATURE_FD != 0 {
         flags |= FEATURE_FD;
@@ -230,9 +233,11 @@ pub fn start_flags(features: u32, fd: bool) -> u32 {
 
 /// Encode a `can::Frame` into a `gs_host_frame` USB bulk-OUT buffer.
 ///
-/// When `pad_to` is `Some(max_pkt)` (from `FEATURE_PAD_PKTS_TO_MAX_PKT_SIZE`),
-/// the buffer is zero-padded to a multiple of `max_pkt` (at least `max_pkt`).
-pub fn encode_tx_frame(channel: u8, echo_id: u32, frame: &Frame, pad_to: Option<usize>) -> Vec<u8> {
+/// Classic CAN frames are 20 bytes and CAN FD frames are 76 bytes (matching
+/// `struct gs_host_frame` in Linux `gs_usb.c`). Sending oversized packets
+/// overflows the 24-byte RX buffer in Classic `candleLight_fw` / CANable
+/// firmware. Only `FEATURE_REQ_USB_QUIRK_LPC546XX` adds a single trailing byte.
+pub fn encode_tx_frame(channel: u8, echo_id: u32, frame: &Frame, lpc546xx_quirk: bool) -> Vec<u8> {
     let mut can_id = match frame.id() {
         Id::Standard(id) => u32::from(id.as_raw()) & CAN_SFF_MASK,
         Id::Extended(id) => (id.as_raw() & CAN_EFF_MASK) | CAN_EFF_FLAG,
@@ -255,19 +260,7 @@ pub fn encode_tx_frame(channel: u8, echo_id: u32, frame: &Frame, pad_to: Option<
         }
     };
 
-    let base_len = HEADER_SIZE + payload_len;
-    let total_len = match pad_to {
-        Some(pkt) if pkt > 0 => {
-            let rem = base_len % pkt;
-            if rem == 0 {
-                base_len
-            } else {
-                base_len + (pkt - rem)
-            }
-        }
-        _ => base_len,
-    };
-
+    let total_len = HEADER_SIZE + payload_len + usize::from(lpc546xx_quirk);
     let mut buf = vec![0u8; total_len];
     buf[0..4].copy_from_slice(&echo_id.to_le_bytes());
     buf[4..8].copy_from_slice(&can_id.to_le_bytes());
@@ -311,27 +304,40 @@ pub fn decode_rx_packet(bytes: &[u8], hw_timestamp: bool) -> Result<DecodedPacke
     let channel = bytes[9];
     let flags = bytes[10];
 
+    if can_id & CAN_ERR_FLAG != 0 {
+        if can_id & CAN_ERR_BUSOFF != 0 {
+            return Ok(DecodedPacket::BusOff { channel });
+        }
+        return Ok(DecodedPacket::ErrorFrame { channel, can_id });
+    }
+
     let is_fd = flags & FLAG_FD != 0;
     let payload_cap = if is_fd {
         FD_PAYLOAD_SIZE
     } else {
         CLASSIC_PAYLOAD_SIZE
     };
+    let data_len = if is_fd {
+        *DLC_LENGTHS
+            .get(usize::from(dlc))
+            .ok_or_else(|| format!("invalid CAN FD DLC {dlc}"))?
+    } else if can_id & CAN_RTR_FLAG != 0 {
+        0
+    } else {
+        usize::from(dlc.min(8))
+    };
     let ts_offset = HEADER_SIZE + payload_cap;
-    let required = ts_offset + if hw_timestamp { TIMESTAMP_SIZE } else { 0 };
+    let required = if hw_timestamp {
+        ts_offset + TIMESTAMP_SIZE
+    } else {
+        HEADER_SIZE + data_len
+    };
     if bytes.len() < required {
         return Err(format!(
             "gs_usb packet too short: {} B (need at least {} B)",
             bytes.len(),
             required
         ));
-    }
-
-    if can_id & CAN_ERR_FLAG != 0 {
-        if can_id & CAN_ERR_BUSOFF != 0 {
-            return Ok(DecodedPacket::BusOff { channel });
-        }
-        return Ok(DecodedPacket::ErrorFrame { channel, can_id });
     }
 
     let id = if can_id & CAN_EFF_FLAG != 0 {
@@ -347,19 +353,16 @@ pub fn decode_rx_packet(bytes: &[u8], hw_timestamp: bool) -> Result<DecodedPacke
     };
 
     let frame = if is_fd {
-        let len = *DLC_LENGTHS
-            .get(usize::from(dlc))
-            .ok_or_else(|| format!("invalid CAN FD DLC {dlc}"))?;
         let brs = flags & FLAG_BRS != 0;
         let esi = flags & FLAG_ESI != 0;
-        Frame::fd(id, &bytes[HEADER_SIZE..HEADER_SIZE + len], brs, esi)
+        Frame::fd(id, &bytes[HEADER_SIZE..HEADER_SIZE + data_len], brs, esi)
             .map_err(|e| e.to_string())?
     } else if can_id & CAN_RTR_FLAG != 0 {
         let len = usize::from(dlc.min(8));
         Frame::remote(id, len).map_err(|e| e.to_string())?
     } else {
-        let len = usize::from(dlc.min(8));
-        Frame::classic(id, &bytes[HEADER_SIZE..HEADER_SIZE + len]).map_err(|e| e.to_string())?
+        Frame::classic(id, &bytes[HEADER_SIZE..HEADER_SIZE + data_len])
+            .map_err(|e| e.to_string())?
     };
 
     let hw_timestamp_us = hw_timestamp.then(|| u32_le(bytes, ts_offset));
@@ -677,18 +680,31 @@ mod tests {
     }
 
     #[test]
-    fn classic_rtr_extended_and_fd_frames_round_trip_with_timestamps_and_padding() {
-        // Classic standard data frame
+    fn classic_rtr_extended_and_fd_frames_round_trip_with_timestamps_and_quirk() {
+        // start_flags must NOT enable PAD_PKTS_TO_MAX_PKT_SIZE so Classic RX stays short-packet delimited
+        let classic_bt = sample_bt_const(false);
+        assert_eq!(
+            start_flags(classic_bt.features, false),
+            FEATURE_HW_TIMESTAMP
+        );
+        assert!(!classic_bt.requires_lpc546xx_quirk());
+
+        // Classic standard data frame: always 20 bytes on wire (never padded to 32/64 B)
         let frame = Frame::classic(StandardId::new(0x123).unwrap(), &[0xAA, 0xBB, 0xCC]).unwrap();
-        let tx = encode_tx_frame(1, 4, &frame, Some(64));
-        assert_eq!(tx.len(), 64);
+        let tx = encode_tx_frame(1, 4, &frame, false);
+        assert_eq!(tx.len(), 20);
         assert_eq!(&tx[0..4], &4u32.to_le_bytes());
         assert_eq!(&tx[4..8], &0x123u32.to_le_bytes());
         assert_eq!(tx[8], 3);
         assert_eq!(tx[9], 1);
         assert_eq!(tx[10], 0);
 
-        let mut rx_classic = tx[..20].to_vec();
+        // LPC546XX USB erratum quirk appends exactly 1 byte
+        let tx_quirk = encode_tx_frame(1, 4, &frame, true);
+        assert_eq!(tx_quirk.len(), 21);
+        assert_eq!(tx_quirk[20], 0);
+
+        let mut rx_classic = tx.clone();
         rx_classic.extend_from_slice(&1_234_567u32.to_le_bytes());
         assert_eq!(
             decode_rx_packet(&rx_classic, true).unwrap(),
@@ -703,7 +719,7 @@ mod tests {
 
         // Extended RTR from bus
         let rtr = Frame::remote(ExtendedId::new(0x0123_4567).unwrap(), 5).unwrap();
-        let tx_rtr = encode_tx_frame(0, RX_ECHO_ID, &rtr, None);
+        let tx_rtr = encode_tx_frame(0, RX_ECHO_ID, &rtr, false);
         assert_eq!(tx_rtr.len(), 20);
         assert_eq!(
             decode_rx_packet(&tx_rtr, false).unwrap(),
@@ -719,7 +735,7 @@ mod tests {
         // CAN FD 12-byte frame with BRS + ESI + HW timestamp at offset 76..80
         let fd_payload = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
         let fd = Frame::fd(StandardId::new(0x200).unwrap(), &fd_payload, true, true).unwrap();
-        let mut tx_fd = encode_tx_frame(0, RX_ECHO_ID, &fd, None);
+        let mut tx_fd = encode_tx_frame(0, RX_ECHO_ID, &fd, false);
         assert_eq!(tx_fd.len(), 76);
         tx_fd.extend_from_slice(&9_999_999u32.to_le_bytes());
         assert_eq!(
