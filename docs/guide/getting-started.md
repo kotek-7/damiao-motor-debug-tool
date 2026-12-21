@@ -128,6 +128,7 @@ sudo dm-tool link up can0 --bitrate 1000000
 
 ## 次のステップ
 
-- モーターの運転・波形計測・レジスタ変更を行う → **[運転・波形・設定](drive-and-registers.md)**
+- モーターを動かし、波形を測る → **[運転と波形](drive.md)**
+- モーターの設定を変える → **[設定](parameters.md)**
 - 同定・エンコーダ校正・周波数掃引・FW 更新を行う → **[保守・周波数掃引・FW 更新](maintenance-and-sweep.md)**
 - 複数チャネル接続・ビットタイミング・アナライザー・CANopen を使う → **[CAN ツール・CANopen・CLI](can-tools-and-canopen.md)**
