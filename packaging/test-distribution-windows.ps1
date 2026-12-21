@@ -22,9 +22,8 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) ("dm-tool-dist-test-" + [gui
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 try {
     Expand-Archive -Path $zipPath -DestinationPath $work -Force
-    $root = Get-ChildItem -Directory $work | Select-Object -First 1
-    if ($null -eq $root) { $root = Get-Item $work }
-    $dir = $root.FullName
+    # distのzipは、tar.gzと違い最上位ディレクトリを持たない。
+    $dir = $work
 
     $readme = Get-Content -Raw -Encoding utf8 (Join-Path $dir "README.md")
     if (-not ($readme -match '(?m)^.\\dm-tool\.exe gui\r?$')) {

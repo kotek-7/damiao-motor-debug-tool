@@ -50,10 +50,11 @@ foreach ($entry in $required) {
     }
 }
 
-dist build --artifacts=local --tag "v$version"
+$target = "x86_64-pc-windows-msvc"
+dist build --artifacts=local --target $target --tag "v$version"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$archive = "dm-tool-x86_64-pc-windows-msvc.zip"
+$archive = "dm-tool-$target.zip"
 $archivePath = Join-Path "target/distrib" $archive
 $shaPath = "$archivePath.sha256"
 $expected = ((Get-Content -Raw $shaPath).Trim() -split '\s+')[0].ToLowerInvariant()
