@@ -19,10 +19,10 @@
 
 ## 3. プロトコル仕様を書き直す
 
-- [ ] 3.1 `can-protocol.md` を書き起こし、バイト列・ID・値・待ち時間を旧版と照合する
-- [ ] 3.2 `v0-fields.md` を書き起こし、オフセットと型を旧版と照合する
-- [ ] 3.3 `firmware-and-models.md` を書き起こし、機種ごとの対応と SHA-256 を旧版と照合する
-- [ ] 3.4 `crates/` の doc コメントが参照するアンカーを検査し、変えた見出しへの参照を更新して `cargo test --locked --workspace --all-features` が通ることを確認する
+- [x] 3.1 `can-protocol.md` を書き起こし、バイト列・ID・値・待ち時間を旧版と照合する
+- [x] 3.2 `v0-fields.md` を書き起こし、オフセットと型を旧版と照合する
+- [x] 3.3 `firmware-and-models.md` を書き起こし、機種ごとの対応と SHA-256 を旧版と照合する
+- [x] 3.4 `crates/` の doc コメントが参照するアンカーを検査し、変えた見出しへの参照を更新して `cargo test --locked --workspace --all-features` が通ることを確認する
 
 ## 4. 開発資料を書き直す
 
